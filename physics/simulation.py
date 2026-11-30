@@ -850,6 +850,29 @@ class OpticsSimulation(nn.Module):
                        z_pixels=float(z),pixel_size_m=float(self.px))
             return output_field,audit
         return output_field
+
+    def angular_spectrum_propagation_batch(self, input_field, z_pixels_1d, pad=True):
+        """Batched ASM propagation for a [1, 1, N, N] field across 1D z_pixels_1d."""
+        *_, ny, nx = input_field.shape
+        if pad:
+            pad_x = nx // 2
+            pad_y = ny // 2
+            padded_field = torch.nn.functional.pad(input_field, (pad_x, pad_x, pad_y, pad_y))
+            gamma = self.gamma_padded
+        else:
+            padded_field = input_field
+            gamma = self.gamma_unpadded
+
+        fft_field = torch.fft.fft2(padded_field)
+        prop_dist = z_pixels_1d.view(-1, 1, 1, 1) * self.px
+        H = torch.exp(1j * self.k * gamma.unsqueeze(0).unsqueeze(0) * prop_dist)
+        output_padded = torch.fft.ifft2(fft_field * H)
+        if pad:
+            cy, cx = output_padded.shape[-2:]
+            start_y = cy // 2 - ny // 2
+            start_x = cx // 2 - nx // 2
+            return output_padded[..., start_y : start_y + ny, start_x : start_x + nx]
+        return output_padded
     
         
     # def angular_spectrum_propagation_old(self, input_field, z, debug=False):

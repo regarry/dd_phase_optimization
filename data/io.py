@@ -281,6 +281,17 @@ def expand_config(config, training_results_dir):
     
     # this will be half of the bead volume z
     config['spatial_well_y'] = config['bead_volume'][2] // 2 + 1
+
+    # Physical SLM mailbox settings (opt-in; disabled by default)
+    if config.get('physical_slm_enabled', False):
+        if not config.get('slm_mailbox_dir'):
+            raise ValueError('physical_slm_enabled requires slm_mailbox_dir')
+        config.setdefault('slm_acquire_timeout_s', 300.0)
+        config.setdefault('slm_heartbeat_stale_s', 60.0)
+        config.setdefault('slm_asm_chunk_size', 16)
+        config.setdefault('slm_cache_by_phase_hash', True)
+        config.setdefault('slm_send_sim_guide', True)
+        config.setdefault('slm_reference_mask_mode', 'gaussian')
     return config
 
 def load_tiff_sequence(data_path):

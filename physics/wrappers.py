@@ -40,10 +40,36 @@ class MultiGpuSimulation(nn.Module):
             print("⚠️ No GPU detected. Running on CPU (this will be slow).")
             self.replicas.append(OpticsSimulation(config)) # Default device is CPU
 
-    def forward(self, mask_param, xyz):
+    def forward(self, mask_param, xyz, illum_map=None):
         # 2. Multi-GPU Logic (Emitter Parallelism)
         batch_size, n_emitters, _ = xyz.shape
-        if self.num_gpus > 0:
+        if illum_map is not None:
+            from physics.hybrid_illumination import render_from_illumination_map
+            z_start = -(self.config['image_volume'][2] // 2)
+            if self.num_gpus > 0:
+                chunk_size = math.ceil(n_emitters / self.num_gpus)
+                outputs = []
+                for i in range(self.num_gpus):
+                    start = i * chunk_size
+                    end = min((i + 1) * chunk_size, n_emitters)
+                    if start >= n_emitters:
+                        break
+                    device = f'cuda:{i}'
+                    outputs.append(
+                        render_from_illumination_map(
+                            self.replicas[i],
+                            illum_map.to(device),
+                            xyz[:, start:end, :].to(device),
+                            z_start,
+                        )
+                    )
+                summed_image = outputs[0].to('cuda:0')
+                self.camera_max_adu = self.camera_max_adu.to('cuda:0')
+                for i in range(1, len(outputs)):
+                    summed_image += outputs[i].to('cuda:0')
+            else:
+                summed_image = render_from_illumination_map(self.replicas[0], illum_map, xyz, z_start)
+        elif self.num_gpus > 0:
             chunk_size = math.ceil(n_emitters / self.num_gpus)
             outputs = []
             

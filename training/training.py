@@ -103,7 +103,46 @@ def require_accumulation_steps(config):
         raise ValueError('accumulation_steps must be a positive integer')
     return steps
 
-def train_one_epoch(model, dataloader, optimizer, loss_funcs, mask_param, config, epoch, progress=None, sample_observer=None):
+def _grid_spec(config):
+    w = int(config['image_volume'][1])
+    d = int(config['image_volume'][2])
+    return {
+        'sim_px_um': float(config['px']) * 1e6,
+        'num_x': w,
+        'x_origin_index': w // 2,
+        'num_z': d,
+        'z_start_px': -(d // 2),
+    }
+
+
+def _acquire_physical_map(slm_client, model, physical_phase, config, training_status):
+    from physics.hybrid_illumination import compute_illumination_map
+    grid = _grid_spec(config)
+    sim = model.physics.replicas[0]
+    x_indices = np.arange(grid['num_x']) - grid['x_origin_index']
+    z_indices = np.arange(grid['num_z']) + grid['z_start_px']
+    sim_guide = None
+    if config.get('slm_send_sim_guide', True):
+        with torch.no_grad():
+            sim_guide = compute_illumination_map(
+                sim,
+                physical_phase.detach(),
+                x_indices,
+                z_indices,
+                chunk_size=config.get('slm_asm_chunk_size', 16),
+                checkpoint_chunks=False,
+            ).cpu().numpy()
+    phys_np = slm_client.acquire_illumination(
+        physical_phase.detach().cpu().numpy(),
+        grid,
+        sim_guide=sim_guide,
+        training_status=training_status,
+        bit_depth=config.get('slm_bit_depth', 8),
+    )
+    return torch.from_numpy(phys_np).to(device=physical_phase.device, dtype=torch.float32)
+
+
+def train_one_epoch(model, dataloader, optimizer, loss_funcs, mask_param, config, epoch, progress=None, sample_observer=None, slm_client=None, train_history=None):
     """
     Runs one epoch of training using dynamic loss functions.
     loss_funcs: dict of standard PyTorch loss functions, e.g., {'mse': nn.MSELoss(), 'tv_loss': TVLoss()}
@@ -115,19 +154,41 @@ def train_one_epoch(model, dataloader, optimizer, loss_funcs, mask_param, config
     window_samples = 0
     total_samples = 0
     optimizer.zero_grad(set_to_none=True)
-    
+    illum_leaf = None
+    active_x_set = set()
+    prev_phase_np = None
+
     for batch_idx, (bead_xyz_list, targets) in enumerate(dataloader):
         bead_xyz_list = bead_xyz_list.to(main_device)
         targets = targets.to(main_device)
         
         # 1. APPLY HARDWARE PHYSICS
         physical_slm_phase = quantize_phase(mask_param, config.get('slm_bit_depth', 8))
-        
+        if slm_client is not None:
+            if illum_leaf is None:
+                cur_np = physical_slm_phase.detach().cpu().numpy()
+                delta_rad = float(np.sqrt(np.mean((cur_np - prev_phase_np) ** 2))) if prev_phase_np is not None else 0.0
+                prev_phase_np = cur_np
+                status = {
+                    'phase': 'train',
+                    'epoch': int(epoch),
+                    'max_epochs': int(config['max_epochs']),
+                    'step': int(batch_idx),
+                    'total_steps': len(dataloader),
+                    'learning_rate': float(optimizer.param_groups[0]['lr']),
+                    'train_loss': float(train_history[-1]) if train_history else None,
+                    'phase_delta_rad': delta_rad,
+                }
+                phys_t = _acquire_physical_map(slm_client, model, physical_slm_phase, config, status)
+                illum_leaf = phys_t.detach().requires_grad_(True)
+                active_x_set.clear()
+            active_x_set.update(int(v) for v in bead_xyz_list[..., 0].reshape(-1).tolist())
+
         # 2. FORWARD PASS
         if config.get('SpatialMulitWellLoss', False):
-            outputs, column_sums = model(physical_slm_phase, bead_xyz_list)
+            outputs, column_sums = model(physical_slm_phase, bead_xyz_list, illum_map=illum_leaf)
         else:
-            outputs = model(physical_slm_phase, bead_xyz_list)
+            outputs = model(physical_slm_phase, bead_xyz_list, illum_map=illum_leaf)
         
         # 3. LOSS & OPTIMIZATION
         loss, components = compute_total_loss(outputs, targets, physical_slm_phase, config, loss_funcs, column_sums if config.get('SpatialMulitWellLoss', False) else None)
@@ -142,6 +203,25 @@ def train_one_epoch(model, dataloader, optimizer, loss_funcs, mask_param, config
 
         stepped=(batch_idx + 1) % grad_accum == 0 or batch_idx == (len(dataloader) - 1)
         if stepped:
+            if slm_client is not None and mask_param.requires_grad and illum_leaf is not None and illum_leaf.grad is not None:
+                from physics.hybrid_illumination import compute_illumination_map
+                grid = _grid_spec(config)
+                active_x_ori = sorted(active_x_set)
+                if active_x_ori:
+                    x_offsets = [x - grid['x_origin_index'] for x in active_x_ori]
+                    z_indices = np.arange(grid['num_z']) + grid['z_start_px']
+                    sim_phase = quantize_phase(mask_param, config.get('slm_bit_depth', 8))
+                    sim_active = compute_illumination_map(
+                        model.physics.replicas[0],
+                        sim_phase,
+                        x_offsets,
+                        z_indices,
+                        chunk_size=config.get('slm_asm_chunk_size', 16),
+                        checkpoint_chunks=True,
+                    )
+                    grad_slice = illum_leaf.grad.index_select(0, torch.tensor(active_x_ori, device=main_device, dtype=torch.long))
+                    sim_active.backward(grad_slice)
+                illum_leaf = None
             # Normalize before Adam/SGD sees the gradients, including the last
             # partial accumulation window. Apply to model AND phase parameters.
             for group in optimizer.param_groups:
@@ -162,7 +242,7 @@ def train_one_epoch(model, dataloader, optimizer, loss_funcs, mask_param, config
     return total_loss / total_samples
 
 
-def validate_one_epoch(model, dataloader, loss_funcs, mask_param, config, epoch, progress=None, sample_observer=None):
+def validate_one_epoch(model, dataloader, loss_funcs, mask_param, config, epoch, progress=None, sample_observer=None, slm_client=None):
     """
     Runs one epoch of validation using dynamic loss functions.
     """
@@ -172,6 +252,15 @@ def validate_one_epoch(model, dataloader, loss_funcs, mask_param, config, epoch,
     
     with torch.no_grad():
         physical_slm_phase = quantize_phase(mask_param, config.get('slm_bit_depth', 8))
+        illum_val = None
+        if slm_client is not None:
+            illum_val = _acquire_physical_map(
+                slm_client,
+                model,
+                physical_slm_phase,
+                config,
+                {'phase': 'val', 'epoch': int(epoch), 'max_epochs': int(config['max_epochs']), 'step': 0},
+            )
         
         for batch_idx, (bead_xyz_list, targets) in enumerate(dataloader):
             bead_xyz_list = bead_xyz_list.to(main_device)
@@ -179,9 +268,9 @@ def validate_one_epoch(model, dataloader, loss_funcs, mask_param, config, epoch,
             
             # FORWARD PASS
             if config.get('SpatialMulitWellLoss', False):
-                outputs, column_sums = model(physical_slm_phase, bead_xyz_list)
+                outputs, column_sums = model(physical_slm_phase, bead_xyz_list, illum_map=illum_val)
             else:
-                outputs = model(physical_slm_phase, bead_xyz_list)
+                outputs = model(physical_slm_phase, bead_xyz_list, illum_map=illum_val)
             
             # LOSS CALCULATION
             loss, components = compute_total_loss(outputs, targets, physical_slm_phase, config, loss_funcs, column_sums if config.get('SpatialMulitWellLoss', False) else None)
@@ -542,6 +631,43 @@ def main():
                                          early_stopper, raw_config.get('resume_reset_early_stopping', False))
     if start_epoch >= config['max_epochs']:
         raise ValueError('max_epochs must exceed the completed checkpoint epoch count')
+    slm_client = None
+    slm_calibration = checkpoint.get('slm_calibration') if checkpoint is not None else None
+    if config.get('physical_slm_enabled', False):
+        from physics.slm_mailbox import MailboxIlluminationClient
+        from physics.hybrid_illumination import compute_illumination_map
+        slm_client = MailboxIlluminationClient(
+            config['slm_mailbox_dir'],
+            run_id=model_name,
+            acquire_timeout_s=config.get('slm_acquire_timeout_s', 300.0),
+            heartbeat_stale_s=config.get('slm_heartbeat_stale_s', 60.0),
+            cache_by_phase_hash=config.get('slm_cache_by_phase_hash', True),
+        )
+        if slm_calibration is not None:
+            slm_client.reference_scale = float(slm_calibration['reference_scale'])
+        elif config.get('slm_fixed_calibration_scale') is not None:
+            slm_client.reference_scale = float(config['slm_fixed_calibration_scale'])
+            slm_calibration = {'reference_scale': slm_client.reference_scale, 'source': 'config'}
+        else:
+            ref_cfg = dict(config, initial_phase_mask=config.get('slm_reference_mask_mode', 'gaussian'), gaussian_phase_mode='focused')
+            ref_phase = torch.from_numpy(get_initial_phase_mask(ref_cfg)).float().to(main_device)
+            grid = _grid_spec(config)
+            x_idx = np.arange(grid['num_x']) - grid['x_origin_index']
+            z_idx = np.arange(grid['num_z']) + grid['z_start_px']
+            with torch.no_grad():
+                sim_ref = compute_illumination_map(
+                    model.physics.replicas[0],
+                    quantize_phase(ref_phase, config.get('slm_bit_depth', 8)),
+                    x_idx,
+                    z_idx,
+                    chunk_size=config.get('slm_asm_chunk_size', 16),
+                    checkpoint_chunks=False,
+                ).cpu().numpy()
+            slm_calibration = slm_client.calibrate_reference_scale(
+                ref_phase.cpu().numpy(), sim_ref, grid, bit_depth=config.get('slm_bit_depth', 8)
+            )
+            atomic_json(os.path.join(training_results_dir, 'slm_calibration.json'), slm_calibration)
+
     with MemorySnapshot(os.path.join(training_results_dir, "crash_snapshot.pickle")) as snapshot:
         for epoch in range(start_epoch, config['max_epochs']):
             if not runtime.can_start_epoch():
@@ -554,10 +680,11 @@ def main():
                 seed_all(config['training_seed']+epoch)
             cycle_started=time.monotonic()
             loss = train_one_epoch(model, train_loader, optimizer, criterion_dict, 
-                                   mask_param, config, epoch, progress=runtime.progress, sample_observer=runtime.observe_batch)
+                                   mask_param, config, epoch, progress=runtime.progress, sample_observer=runtime.observe_batch,
+                                   slm_client=slm_client, train_history=train_losses)
             train_ended=time.monotonic()
             train_losses.append(loss)
-            val_loss = validate_one_epoch(model, val_loader, criterion_dict, mask_param, config, epoch, progress=runtime.progress, sample_observer=runtime.observe_batch)
+            val_loss = validate_one_epoch(model, val_loader, criterion_dict, mask_param, config, epoch, progress=runtime.progress, sample_observer=runtime.observe_batch, slm_client=slm_client)
             validation_ended=time.monotonic()
             val_losses.append(val_loss)
             scheduler.step(val_loss)
@@ -597,7 +724,8 @@ def main():
             # Always write a complete latest checkpoint after a finished epoch.
             save_checkpoint(os.path.join(training_results_dir, 'checkpoints', 'latest.pt'),
                             model, mask_param, optimizer, scheduler, early_stopper, epoch,
-                            raw_config, config, train_losses, val_losses, val_samples,progress=next_progress)
+                            raw_config, config, train_losses, val_losses, val_samples, progress=next_progress,
+                            slm_calibration=slm_calibration)
 
             if epoch % config.get('save_epoch_interval', 5) == 0 or epoch == config['max_epochs'] - 1 or early_stopper.early_stop:
                 epoch_model_path = os.path.join(training_results_dir, "models", f'net_{epoch}.pt')

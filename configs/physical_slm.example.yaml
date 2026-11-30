@@ -1,0 +1,81 @@
+# Example configuration for physical-SLM forward + simulated-backward training
+physical_slm_enabled: true
+slm_mailbox_dir: "/shared/deep_design_mailbox"
+slm_acquire_timeout_s: 300.0
+slm_heartbeat_stale_s: 60.0
+slm_asm_chunk_size: 16
+slm_cache_by_phase_hash: true
+slm_send_sim_guide: true
+slm_reference_mask_mode: "gaussian"
+
+# Inherit standard scientific settings (update for your experiment)
+random_seed: 21
+ntrain: 64
+nvalid: 16
+batch_size: 1
+accumulation_steps: 32
+max_epochs: 10
+save_epoch_interval: 1
+initial_learning_rate: 0.1
+learning_rate_scheduler_factor: 0.5
+learning_rate_scheduler_patience: 10
+learning_rate_scheduler_patience_min_lr: 1.0e-5
+early_stopping_patience: 20
+early_stopping_min_delta: 1.0e-4
+
+num_particles_range: [400, 401]
+bead_radius: 1.5
+z_coupled_ratio: 0.5
+z_coupled_lateral_jitter_px: 3
+z_coupled_spacing_range: [1, 10]
+z_range_cost_function: [0, 0]
+ce_loss_weight: 1.0
+dice_loss_weight: 1.0
+mae_loss_weight: 0.0
+mse_loss_weight: 0.0
+spatial_multi_well_loss_weight: 0.0
+tv_loss_weight: 0.0
+convolve_psf_ground_truth: false
+freeze_unet: false
+freeze_slm: false
+
+wavelength: 561.0e-9
+refractive_index: 1.0
+numerical_aperture: 0.28
+focal_length_1: 0.3
+focal_length_2: 0.07
+focal_length_3: 0.075
+focal_length_4: 0.04
+focal_length_5: 0.001
+fresnel_lens_focal_length: 0.00375
+cylinder_focal_length: 0.00375
+lensless_prop_distance: 0.00375
+extra_prop_distance: 0.025
+lens_approach: "sample_4f"
+angular_spectrum_method: true
+lowpass_pinhole_radius_mm: 2.7
+slm_px: 1.0e-6
+phase_mask_pixel_size: 1024
+initial_phase_mask: "gaussian"
+gaussian_phase_mode: "focused"
+phase_mask_upsample_factor: 1
+image_volume: [128, 1000, 256]
+ratio_input_output_image_size: 1
+bead_intensity: 1.0
+illumination_scaling_factor: 1.0
+laser_beam_FWHC: 0.0005
+quantum_efficiency: 0.6
+dark_current_mean: 120
+read_noise_std: 60
+camera_gain: 0.46
+camera_max_adu: 65535
+robust_max_percentile: 0.999
+target_saturation_ratio: 0.01
+epsilon: 1.0e-6
+min_clip_value: 0.0
+use_unet: true
+conv3d: false
+num_classes: 1
+z_depth_list: [0]
+slm_bit_depth: 8
+cnn_device: "cuda:0"

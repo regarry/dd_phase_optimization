@@ -29,7 +29,7 @@ class ParallelEndToEndModel(nn.Module):
         print(f"🧠 Initializing UNet on {self.main_device}...")
         self.unet.to(self.main_device)
 
-    def forward(self, mask_param, emitters):
+    def forward(self, mask_param, emitters, illum_map=None):
         """
         mask_param: The learnable Phase Mask (usually on cuda:0)
         emitters:   (Batch, N, 3) Coordinates beads
@@ -44,9 +44,9 @@ class ParallelEndToEndModel(nn.Module):
         # --- Step 1: Physical Simulation (Multi-GPU) ---
         # Run physics once and unpack based on your configuration rules
         if self.config.get('SpatialMulitWellLoss', False):
-            sensor_image, column_sums = self.physics(mask_param, emitters)
+            sensor_image, column_sums = self.physics(mask_param, emitters, illum_map=illum_map)
         else:
-            sensor_image = self.physics(mask_param, emitters)
+            sensor_image = self.physics(mask_param, emitters, illum_map=illum_map)
             column_sums = None
         
         # --- Step 2: Bead Prediction (Single GPU) ---
