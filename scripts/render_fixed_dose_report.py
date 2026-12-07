@@ -51,9 +51,9 @@ def render_fixed_dose(plan_path, study_report=None):
         sfig, saxes = plt.subplots(len(sample_files), 1, figsize=(14, 3.5 * len(sample_files)), squeeze=False)
         for ax, sf in zip(saxes[:, 0], sample_files):
             with np.load(sf) as d:
-                cam = d["camera_adu"]
-                truth = d["target"] == 1
-                pred = d["prediction"] == 1
+                cam = np.squeeze(d["camera_adu"])
+                truth = np.squeeze(d["target"]) == 1
+                pred = np.squeeze(d["prediction"]) == 1
             lo_v, hi_v = np.percentile(cam, [1, 99.8])
             ax.imshow(cam, cmap="gray", aspect="auto", vmin=lo_v, vmax=hi_v)
             for mask, color, label, marker in ((truth & pred, "lime", "TP", "o"), (truth & ~pred, "red", "FN", "x"), (~truth & pred, "cyan", "FP", "+")):
