@@ -53,7 +53,7 @@ def capture(plan):
     assert os.environ.get('SLURM_JOB_ID') and torch.cuda.device_count()==1
     root=Path(plan['output']);torch.set_num_threads(4);started=time.monotonic();entries=plan['runs'];reference=entries[0]
     state,cfg,model,phase=load_model(reference);sim=model.physics.replicas[0]
-    canonical=dict(cfg,num_classes=3,tissue_sample_z_bounds_um=[-100,100])
+    canonical=dict(cfg,num_classes=3,tissue_sample_z_bounds_um=plan.get('tissue_sample_z_bounds_um',[-100,100]))
     def scenes(seed,n):
         np.random.seed(seed);random.seed(seed);torch.manual_seed(seed)
         ds=SyntheticMicroscopeData(n,canonical);return [ds[i] for i in range(n)]

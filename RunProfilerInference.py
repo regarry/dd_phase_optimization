@@ -7,6 +7,21 @@ from pathlib import Path
 from beam_profiler import run_beam_profiler
 from inference import run_inference
 
+def find_mask_path(training_folder, epoch):
+    """Locate the saved phase mask for a given epoch across modern and legacy layouts."""
+    candidates = [
+        Path(training_folder) / "learned_phase_masks" / "radians" / f"mask_phase_epoch_{epoch}.tif",
+        Path(training_folder) / "learned_phase_masks" / "tif" / f"mask_phase_epoch_{epoch}.tif",
+        Path(training_folder) / "learned_phase_masks" / "bmp" / f"mask_phase_epoch_{epoch}.bmp",
+        Path(training_folder) / f"mask_phase_epoch_{epoch}.tiff",
+        Path(training_folder) / f"mask_phase_epoch_{epoch}.tif",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(f"Mask file not found for epoch {epoch} in {training_folder}")
+
+
 if __name__ == "__main__":
     # Check for required command-line arguments
     if len(sys.argv) < 3:
@@ -21,19 +36,7 @@ if __name__ == "__main__":
     inference_results = os.path.join(training_folder, timestamp)
     beam_profiles = inference_results
 
-    # Match original path evaluation logic exactly
-    mask_path_1 = Path(os.path.join(training_folder, f"mask_phase_epoch_{epoch}.tiff"))
-    mask_path_2 = Path(os.path.join(training_folder, f"mask_phase_epoch_{epoch}.tif"))
-    mask_path_3 = Path(os.path.join(training_folder, "learned_phase_masks", "bmp", f"mask_phase_epoch_{epoch}.bmp"))
-    
-    if mask_path_1.exists():
-        mask_path = mask_path_1
-    elif mask_path_2.exists():
-        mask_path = mask_path_2
-    elif mask_path_3.exists():
-        mask_path = mask_path_3
-    else:
-        raise FileNotFoundError(f"Mask file not found for epoch {epoch} in {training_folder}")
+    mask_path = find_mask_path(training_folder, epoch)
     
     print("RunProfilerInference targeting mask: ", mask_path)
     config_path = os.path.join(training_folder, "config.yaml")

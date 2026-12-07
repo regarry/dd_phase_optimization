@@ -123,7 +123,8 @@ def capture_one(entry,count):
                                 camera_adu=camera.squeeze().cpu().numpy()*cfg['camera_max_adu'],ideal_photons=ideal_capture['image'].squeeze())
             metadata.append(dict(file=file,dataset=group,index=i,noise_seed=seed,confusion=matrix.tolist()))
         sim=model.physics.replicas[0]
-        xs=np.unique(np.r_[np.rint(np.linspace(-500,499,61)),[-400,-200,0,200,400]].astype(int))
+        half_w=cfg['image_volume'][1]//2
+        xs=np.unique(np.r_[np.rint(np.linspace(-half_w,half_w-1,61)),[-400,-200,0,200,400]].astype(int))
         profiles={}
         masks={'learned':phase}
         for name in ('gaussian','axicon'):
@@ -244,8 +245,10 @@ def render_phase(entry):
 def render_spatial(plan):
     import matplotlib.pyplot as plt
     import yaml
-    fig,axes=plt.subplots(2,2,figsize=(13,8));z=np.arange(-150,151)
-    for i,name in enumerate(('two_sided','one_sided')):
+    available=[n for n in ('two_sided','one_sided') if any(e['name']==n+'_gaussian' for e in plan['runs'])]
+    if not available:return
+    fig,axes=plt.subplots(len(available),2,figsize=(13,4*len(available)),squeeze=False);z=np.arange(-150,151)
+    for i,name in enumerate(available):
         entry=next(e for e in plan['runs'] if e['name']==name+'_gaussian')
         cfg=yaml.safe_load(Path(entry['input_yaml']).read_text(encoding='utf-8'));tissue,core,off=spatial_regions(z,cfg)
         a=axes[i,0];a.fill_between(z,0,off.astype(float),step='mid',color='#e67e22',alpha=.5,label='Penalized fluorescent off-core region')
@@ -285,6 +288,28 @@ def render_run(entry):
             axes[1,1].legend();axes[1,1].set_title('Bead-class pixel detection (markers enlarged)')
             for ax in axes.ravel():ax.set(xlabel='Camera x / propagation pixel',ylabel='Camera y / scan pixel')
             fig.suptitle('%s | epoch %d | %s sample 0'%(entry['name'],meta['completed_epochs'],group));fig.tight_layout();fig.savefig(out/(group+'_sample.png'),dpi=150);plt.close(fig)
+            # Zoomed equal-aspect crop around densest in-focus region with enlarged markers
+            start=max(0,min(camera.shape[1]-128,int(np.argmax(np.convolve((d['target']==1).sum(axis=0),np.ones(min(128,camera.shape[1])),'valid')))))
+            end=min(camera.shape[1],start+128)
+            zfig,zaxes=plt.subplots(1,3,figsize=(15,4.5))
+            zaxes[0].imshow(camera[:,start:end],cmap='gray',aspect='equal',vmin=lo,vmax=hi);zaxes[0].set_title('Camera crop (ADU)')
+            zaxes[1].imshow(d['probability'][1][:,start:end],cmap='magma',aspect='equal',vmin=0,vmax=1);zaxes[1].set_title('Bead probability crop')
+            zaxes[2].imshow(camera[:,start:end],cmap='gray',aspect='equal',vmin=lo,vmax=hi)
+            for mask,color,label,marker in ((truth&pred,'lime','TP','o'),(truth&~pred,'red','FN','x'),(~truth&pred,'cyan','FP','+')):
+                yy,xx=np.where(mask[:,start:end]);zaxes[2].scatter(xx,yy,c=color,label=label,marker=marker,s=45,linewidths=1.5)
+            zaxes[2].legend(fontsize=8);zaxes[2].set_title('Enlarged bead detection crop')
+            for ax in zaxes:ax.set(xlabel='Crop x (px)',ylabel='y (px)')
+            zfig.suptitle('%s | %s sample 0 zoom (cols %d–%d)'%(entry['name'],group,start,end-1));zfig.tight_layout();zfig.savefig(out/(group+'_sample_zoom.png'),dpi=150);plt.close(zfig)
+    if entry.get('run_dir'):
+        import tifffile
+        sections=sorted(Path(entry['run_dir']).glob('*/beam_profile/beam_sections/intensity_*.tiff'))
+        if sections:
+            picks=[sections[i] for i in np.linspace(0,len(sections)-1,min(5,len(sections)),dtype=int)]
+            sfig,saxes=plt.subplots(1,len(picks),figsize=(4*len(picks),4))
+            if len(picks)==1:saxes=[saxes]
+            for ax,sp in zip(saxes,picks):
+                arr=tifffile.imread(sp);ax.imshow(arr,cmap='inferno',aspect='equal');ax.set_title(sp.stem,fontsize=9);ax.axis('off')
+            sfig.suptitle(entry['name']+' | static beam cross-sections along optical axis');sfig.tight_layout();sfig.savefig(out/'beam_sections_montage.png',dpi=150);plt.close(sfig)
     from scripts.optical_report import augment_run
     extra=augment_run(entry,meta,pooled)
     meta['optical_metrics']=extra
@@ -329,7 +354,8 @@ def gallery(plan):
                     from scripts.optical_report import metrics_html
                     html+=[metrics_html(e,meta,metrics)]
             html+=['<img loading="lazy" src="%s/camera_diagnostics.png">'%e['name']]
-            if e['name'].startswith(('one_sided_','two_sided_')):html+=['<img loading="lazy" src="%s/bead_xz_overlay.png">'%e['name']]
+            for extra_img in ('fresh_sample_zoom.png','saved_validation_sample_zoom.png','bead_xz_overlay.png','beam_sections_montage.png'):
+                if (out_run/extra_img).exists():html+=['<img loading="lazy" src="%s/%s">'%(e['name'],extra_img)]
         else:html+=['<p>GPU inference pending.</p><img loading="lazy" src="'+e['name']+'/phase_mask.png">']
         html+=['</section>']
     if len(rows)==len(plan['runs']):render_overview(plan)

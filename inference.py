@@ -197,17 +197,14 @@ def run_inference(input_dir, epoch, res_dir="inference_results", num_inferences=
     config["model_path"] = model_path
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
-    mask_path_1 = Path(os.path.join(input_dir, f"mask_phase_epoch_{epoch}.tiff"))
-    mask_path_2 = Path(os.path.join(input_dir, f"mask_phase_epoch_{epoch}.tif"))
-    mask_path_3 = Path(os.path.join(input_dir, "learned_phase_masks", "tif", f"mask_phase_epoch_{epoch}.tif"))
-    
-    if mask_path_1.exists():
-        mask_path = mask_path_1
-    elif mask_path_2.exists():
-        mask_path = mask_path_2
-    elif mask_path_3.exists():
-        mask_path = mask_path_3
-    else:
+    mask_candidates = [
+        Path(os.path.join(input_dir, "learned_phase_masks", "radians", f"mask_phase_epoch_{epoch}.tif")),
+        Path(os.path.join(input_dir, "learned_phase_masks", "tif", f"mask_phase_epoch_{epoch}.tif")),
+        Path(os.path.join(input_dir, f"mask_phase_epoch_{epoch}.tiff")),
+        Path(os.path.join(input_dir, f"mask_phase_epoch_{epoch}.tif")),
+    ]
+    mask_path = next((p for p in mask_candidates if p.exists()), None)
+    if mask_path is None:
         raise FileNotFoundError(f"Mask file not found for epoch {epoch} in {input_dir}")
     
     mask_np = load_phase_config(mask_path, config)

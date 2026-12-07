@@ -59,19 +59,18 @@ def augment_run(entry,meta,pooled):
         im=ax.imshow(image[y0:y1,x0:x1],cmap='gray',vmin=0,vmax=high,aspect='equal',extent=[x0,x1,y1,y0]);ax.set_title(title);fig.colorbar(im,ax=ax,label='ADU')
     for ax in axes.ravel():ax.set(xlabel='Camera x pixel (1 µm configured)',ylabel='Camera y pixel (1 µm configured)')
     fig.suptitle(entry['name']+' | physical pixel aspect; camera values are simulated ADU, not normalized beam intensity');fig.tight_layout();fig.savefig(out/'camera_diagnostics.png',dpi=150);plt.close(fig)
-    if entry['name'].startswith(('one_sided_','two_sided_')):
-        fig,axes=plt.subplots(1,2,figsize=(14,5));p=profiles['learned'];extent=[x[0],x[-1],z[0],z[-1]]
-        for ax in axes:
-            ax.imshow((p/p.max()).T,origin='lower',extent=extent,aspect='auto',cmap='inferno',vmin=0,vmax=1)
-            ax.set(xlabel='Propagation x (µm)',ylabel='Thickness z (µm)',ylim=(-150,150))
-            for bound in cfg['tissue_z_bounds_um']:ax.axhline(bound,color='cyan',ls='--')
-        axes[0].set_title('Dithered learned intensity / own peak')
-        physical_x=(xy[:,0]-cfg['image_volume'][1]//2)*cfg['px']*1e6;physical_z=xy[:,2]*cfg['px']*1e6
-        focus=(xy[:,2]>=cfg['z_range_cost_function'][0])&(xy[:,2]<=cfg['z_range_cost_function'][1])
-        for mask,color,label in ((~focus,'white','Out-of-focus bead centres'),(focus,'lime','In-focus bead centres')):
-            axes[1].scatter(physical_x[mask],physical_z[mask],s=6,c=color,alpha=.35,label=label)
-        axes[1].set_title('Same fresh test sample projected onto x–z');axes[1].legend(fontsize=8)
-        fig.suptitle(entry['name']+' | points show known synthetic 3D coordinates projected along scan y');fig.tight_layout();fig.savefig(out/'bead_xz_overlay.png',dpi=150);plt.close(fig)
+    fig,axes=plt.subplots(1,2,figsize=(14,5));p=profiles['learned'];extent=[x[0],x[-1],z[0],z[-1]]
+    for ax in axes:
+        ax.imshow((p/p.max()).T,origin='lower',extent=extent,aspect='auto',cmap='inferno',vmin=0,vmax=1)
+        ax.set(xlabel='Propagation x (µm)',ylabel='Thickness z (µm)',ylim=(-150,150))
+        for bound in cfg.get('tissue_z_bounds_um') or []:ax.axhline(bound,color='cyan',ls='--')
+    axes[0].set_title('Dithered learned intensity / own peak')
+    physical_x=(xy[:,0]-cfg['image_volume'][1]//2)*cfg['px']*1e6;physical_z=xy[:,2]*cfg['px']*1e6
+    focus=(xy[:,2]>=cfg['z_range_cost_function'][0])&(xy[:,2]<=cfg['z_range_cost_function'][1])
+    for mask,color,label in ((~focus,'white','Out-of-focus bead centres'),(focus,'lime','In-focus bead centres')):
+        axes[1].scatter(physical_x[mask],physical_z[mask],s=6,c=color,alpha=.35,label=label)
+    axes[1].set_title('Same fresh test sample projected onto x–z');axes[1].legend(fontsize=8)
+    fig.suptitle(entry['name']+' | points show known synthetic 3D coordinates projected along scan y');fig.tight_layout();fig.savefig(out/'bead_xz_overlay.png',dpi=150);plt.close(fig)
     return optical
 
 
