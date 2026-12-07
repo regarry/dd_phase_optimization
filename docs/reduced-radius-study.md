@@ -18,3 +18,10 @@ Full implementation plan: [implementation_plan.md](file:///home/regarry/.gemini/
 - `short_gpu`: `bce_dice_gaussian` (`l40s:2`, 6 chained 2-hour `afterok` segments via `training.segments`).
 - Preparer: `scripts/slurm/prepare_reduced_radius_study.py` (`prepare-smoke`, `prepare-arms`, `submit`).
 - Evaluation & Reporting: `scripts/slurm/queue_inference_slurm.py` (runs `RunProfilerInference.py` for static `beam_sections/*.tiff` + dithered views, `scripts/evaluate_tissue_study.py` for enlarged-bead overlays & `bead_xz_overlay.png`, `scripts/evaluate_fixed_dose.py`, and `scripts/render_fixed_dose_report.py`).
+
+## Agent Execution Note & Active Jobs
+- **For future agents**: When the user approves a training plan and says **"implement"** (or **"implement the plan"**), that means **execute the full plan including preparing and submitting the Slurm jobs**—do not stop after code/tests without submitting.
+- **Active study root**: `training_results/reduced_radius_study`
+  - `between_beads_gaussian`: Slurm job `2368422` (`p_bme_gpu`, 2× `l40s`)
+  - `two_sided_gaussian`: Slurm job `2368429` (`p_bme_gpu`, 2× `l40s`)
+  - `bce_dice_gaussian`: Slurm jobs `2368423`–`2368428` (`short_gpu`, 2× `l40s`, 6× 2h `afterok` chain)
