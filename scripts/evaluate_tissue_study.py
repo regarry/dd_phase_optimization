@@ -308,8 +308,23 @@ def render_run(entry):
             sfig,saxes=plt.subplots(1,len(picks),figsize=(4*len(picks),4))
             if len(picks)==1:saxes=[saxes]
             for ax,sp in zip(saxes,picks):
-                arr=tifffile.imread(sp);ax.imshow(arr,cmap='inferno',aspect='equal');ax.set_title(sp.stem,fontsize=9);ax.axis('off')
+                arr=tifffile.imread(sp);ax.imshow(arr,cmap='inferno',aspect='equal')
+                try:
+                    x_um=float(sp.stem.split('_')[-1])*1000.0
+                    ax.set_title(f'x = {x_um:+.0f} µm',fontsize=10)
+                except ValueError:
+                    ax.set_title(sp.stem,fontsize=9)
+                ax.axis('off')
             sfig.suptitle(entry['name']+' | static beam cross-sections along optical axis');sfig.tight_layout();sfig.savefig(out/'beam_sections_montage.png',dpi=150);plt.close(sfig)
+    if entry.get('checkpoint') and Path(entry['checkpoint']).is_file():
+        import torch
+        st=torch.load(entry['checkpoint'],map_location='cpu',weights_only=False)
+        tr=st.get('train_losses',[]);va=st.get('val_losses',[])
+        if tr and va:
+            lf,la=plt.subplots(figsize=(8,4));ep=np.arange(1,len(tr)+1)
+            la.plot(ep,tr,label='Training');la.plot(ep,va,label='Validation')
+            la.set(xlabel='Completed epoch',ylabel='Total loss',title=entry['name']+' | loss history')
+            la.legend();la.grid(alpha=.25);lf.tight_layout();lf.savefig(out/'loss_history.png',dpi=150);plt.close(lf)
     from scripts.optical_report import augment_run
     extra=augment_run(entry,meta,pooled)
     meta['optical_metrics']=extra
@@ -354,7 +369,7 @@ def gallery(plan):
                     from scripts.optical_report import metrics_html
                     html+=[metrics_html(e,meta,metrics)]
             html+=['<img loading="lazy" src="%s/camera_diagnostics.png">'%e['name']]
-            for extra_img in ('fresh_sample_zoom.png','saved_validation_sample_zoom.png','bead_xz_overlay.png','beam_sections_montage.png'):
+            for extra_img in ('loss_history.png','fresh_sample_zoom.png','saved_validation_sample_zoom.png','bead_xz_overlay.png','beam_sections_montage.png'):
                 if (out_run/extra_img).exists():html+=['<img loading="lazy" src="%s/%s">'%(e['name'],extra_img)]
         else:html+=['<p>GPU inference pending.</p><img loading="lazy" src="'+e['name']+'/phase_mask.png">']
         html+=['</section>']
