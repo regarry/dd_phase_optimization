@@ -77,8 +77,9 @@ def run_trial(config_path, work_dir, num_beads):
     seed_all(int(cfg.get('random_seed', 21)))
 
     try:
+        torch.cuda.set_device(0)
         device = torch.device('cuda:0')
-        torch.cuda.reset_peak_memory_stats(device)
+        torch.cuda.reset_peak_memory_stats(0)
         model = ParallelEndToEndModel(cfg).train()
         initial_mask = get_initial_phase_mask(cfg)
         mask_param = torch.nn.Parameter(
