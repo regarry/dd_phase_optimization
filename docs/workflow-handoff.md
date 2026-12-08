@@ -20,9 +20,9 @@ The experiment replay scripts below expect the saved artifacts from the correspo
   - `axicon_bce_dice` (`p_bme_gpu`, `gpu:l40s:2`, 1×16h): `2449584`
   - `gaussian_bce_dice` (`p_bme_gpu`, `gpu:l40s:2`, 1×16h): `2449723`
   - `axicon_two_sided` (`scavenger_gpu`, `gpu:h200:2`, 1×16h, `--requeue`): `2449714`
-  - `gaussian_two_sided` (`short_gpu`, `gpu:rtx_6000_pro:2`, 8×2h `afterok`): `2449724..2449731`
-  - `axicon_between_beads` (`short_gpu`, `gpu:rtx_6000_pro:2`, 8×2h `afterok`): `2449715..2449722`
-  - `gaussian_between_beads` (`short_gpu`, `gpu:rtx_6000_pro:2`, 8×2h `afterok`): `2449732, 2449736..2449738, 2449740..2449743`
+  - `gaussian_two_sided` (`scavenger_gpu`, `gpu:h200:2`, 1×8h, `--requeue`): `2450808` (requeued from failed `rtx_6000_pro` `sm_120`, which is unsupported by PyTorch 2.4.1)
+  - `axicon_between_beads` (`short_gpu`, `gpu:l40s:2`, 4×2h `afterok`): `2450804..2450807`
+  - `gaussian_between_beads` (`short_gpu`, `gpu:l40s:2`, 4×2h `afterok`): `2450809..2450812`
 
 ### Updated parameter rationale (for continuation & evaluation)
 - **Optical & SLM physics (`1.15 µm` pitch + `H_pixel` + circular TV):** `slm_px: 1.15e-6` (`9.2 µm / 8` relay), `laser_beam_FWHC: 3.19e-4`, `lensless_prop_distance: 3.75e-3`, `bead_radius: 0.5` µm (`0.435 px`), `pixel_transfer_enabled: True` (`slm_carrier_period_px: 4.0`, verified DC power ratio `0.8079` vs `sinc^2(0.25) = 0.8106` in `2442627`), `tv_loss_weight: 0.01` with wrap-invariant circular TV (`1 - cos(Δφ)`), and split Adam LRs (`unet_learning_rate: 1.0e-3`, `slm_learning_rate: 5.0e-2`).

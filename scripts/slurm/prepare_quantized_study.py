@@ -21,9 +21,9 @@ DEFAULT_SCHEDULE = {
     'axicon_bce_dice': {'qos': 'p_bme_gpu', 'gpu': 'l40s', 'count': 2, 'segments': 1, 'wall': '16:00:00'},
     'gaussian_bce_dice': {'qos': 'p_bme_gpu', 'gpu': 'l40s', 'count': 2, 'segments': 1, 'wall': '16:00:00'},
     'axicon_two_sided': {'qos': 'scavenger_gpu', 'gpu': 'h200', 'count': 2, 'segments': 1, 'wall': '16:00:00'},
-    'gaussian_two_sided': {'qos': 'short_gpu', 'gpu': 'rtx_6000_pro', 'count': 2, 'segments': 8, 'wall': '02:00:00'},
-    'axicon_between_beads': {'qos': 'short_gpu', 'gpu': 'rtx_6000_pro', 'count': 2, 'segments': 8, 'wall': '02:00:00'},
-    'gaussian_between_beads': {'qos': 'short_gpu', 'gpu': 'rtx_6000_pro', 'count': 2, 'segments': 8, 'wall': '02:00:00'},
+    'gaussian_two_sided': {'qos': 'scavenger_gpu', 'gpu': 'h200', 'count': 2, 'segments': 1, 'wall': '08:00:00'},
+    'axicon_between_beads': {'qos': 'short_gpu', 'gpu': 'l40s', 'count': 2, 'segments': 4, 'wall': '02:00:00'},
+    'gaussian_between_beads': {'qos': 'short_gpu', 'gpu': 'l40s', 'count': 2, 'segments': 4, 'wall': '02:00:00'},
 }
 
 
