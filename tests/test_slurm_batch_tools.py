@@ -102,3 +102,46 @@ def test_probe_max_beads_search_and_script(tmp_path):
     script = Path(manifest['script']).read_text(encoding='utf-8')
     assert '#SBATCH --gres=gpu:l40s:1' in script
     assert 'scripts.slurm.probe_max_beads search' in script
+
+
+def test_prepare_quantized_study_dry_run_and_configs(tmp_path):
+    import yaml
+    from data.io import expand_config
+    from scripts.slurm.prepare_quantized_study import prepare
+
+    out = tmp_path / 'study'
+    manifest = prepare(Path.cwd(), output_dir=out, config_path='batch_config.yaml', submit=False)
+    assert manifest['dry_run'] is True
+    assert set(manifest['runs']) == {
+        'axicon_bce_dice',
+        'gaussian_bce_dice',
+        'axicon_two_sided',
+        'gaussian_two_sided',
+        'axicon_between_beads',
+        'gaussian_between_beads',
+    }
+    assert (out / 'verify_source.py').is_file()
+    for name, entry in manifest['runs'].items():
+        run_dir = Path(entry['run_dir'])
+        raw = yaml.safe_load((run_dir / 'input.yaml').read_text(encoding='utf-8'))
+        assert raw['freeze_unet'] is False
+        assert raw['convolve_psf_ground_truth'] is False
+        assert raw['ntrain'] == 128 and raw['nvalid'] == 32
+        assert raw['z_depth_list'] == [0]
+        assert raw['num_particles_range'] == [1200, 1201]
+        assert raw['image_volume'] == [128, 256, 256]
+        assert raw['gaussian_z_bead_dist'] is True
+        assert raw['z_gaussian_sigma_divisor'] == 10
+        assert raw['max_epochs'] == 100
+        expanded = expand_config(dict(raw), str(tmp_path / ('exp_' + name)))
+        assert expanded['image_volume'] == [128, 256, 256]
+        if 'two_sided' in name:
+            assert raw['tissue_spatial_loss_weight'] == 0.01
+            assert raw['tissue_profile_x_um'] == [-120, -60, 0, 60, 120]
+        if 'between_beads' in name:
+            assert raw['num_classes'] == 3
+        else:
+            assert raw['num_classes'] == 1
+        assert entry['job_ids'] == []
+        sbatch_text = Path(entry['scripts'][0]).read_text(encoding='utf-8')
+        assert 'training.segments run' in sbatch_text
