@@ -20,7 +20,7 @@ from training.tissue_loss import validate_tissue_config
 DEFAULT_SCHEDULE = {
     'axicon_bce_dice': {'qos': 'p_bme_gpu', 'gpu': 'l40s', 'count': 2, 'segments': 1, 'wall': '16:00:00'},
     'gaussian_bce_dice': {'qos': 'p_bme_gpu', 'gpu': 'l40s', 'count': 2, 'segments': 1, 'wall': '16:00:00'},
-    'axicon_two_sided': {'qos': 'short_gpu', 'gpu': 'h200', 'count': 2, 'segments': 8, 'wall': '02:00:00'},
+    'axicon_two_sided': {'qos': 'scavenger_gpu', 'gpu': 'h200', 'count': 2, 'segments': 1, 'wall': '16:00:00'},
     'gaussian_two_sided': {'qos': 'short_gpu', 'gpu': 'rtx_6000_pro', 'count': 2, 'segments': 8, 'wall': '02:00:00'},
     'axicon_between_beads': {'qos': 'short_gpu', 'gpu': 'rtx_6000_pro', 'count': 2, 'segments': 8, 'wall': '02:00:00'},
     'gaussian_between_beads': {'qos': 'short_gpu', 'gpu': 'rtx_6000_pro', 'count': 2, 'segments': 8, 'wall': '02:00:00'},
@@ -213,6 +213,7 @@ def prepare(checkout, output_dir=None, config_path='batch_config.yaml', schedule
         active_wall = wall_seconds - 300
         for index in range(1, segments + 1):
             script_path = run / f'segment_{index:02d}.sbatch'
+            requeue_line = '#SBATCH --requeue\n' if qos == 'scavenger_gpu' else ''
             script = f'''#!/bin/bash
 #SBATCH --job-name=ddq_{name[:18]}_{index:02d}
 {header}
@@ -221,7 +222,7 @@ def prepare(checkout, output_dir=None, config_path='batch_config.yaml', schedule
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --time={wall}
-#SBATCH --output={run}/segment_{index:02d}.%j.out
+{requeue_line}#SBATCH --output={run}/segment_{index:02d}.%j.out
 #SBATCH --error={run}/segment_{index:02d}.%j.err
 set -euo pipefail
 {mods}
