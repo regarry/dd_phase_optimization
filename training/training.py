@@ -360,6 +360,26 @@ def plot_sidelobe_curve(loss_module):
     plt.legend()
     plt.show()    
 
+def build_optimizer(model, mask_param, config):
+    """Construct Adam optimizer with split U-Net and SLM learning rates."""
+    base_lr = float(config['initial_learning_rate'])
+    raw_unet_lr = config.get('unet_learning_rate')
+    raw_slm_lr = config.get('slm_learning_rate')
+    unet_lr = base_lr if raw_unet_lr is None else float(raw_unet_lr)
+    slm_lr = base_lr if raw_slm_lr is None else float(raw_slm_lr)
+    for name, raw_val, val in (
+        ('initial_learning_rate', config['initial_learning_rate'], base_lr),
+        ('unet_learning_rate', raw_unet_lr, unet_lr),
+        ('slm_learning_rate', raw_slm_lr, slm_lr),
+    ):
+        if isinstance(raw_val, bool) or not np.isfinite(val) or val <= 0.0:
+            raise ValueError(f'{name} must be finite and positive')
+    groups = [{'params': list(model.parameters()), 'lr': unet_lr, 'name': 'unet'}]
+    if not config.get('freeze_slm', False):
+        groups.append({'params': [mask_param], 'lr': slm_lr, 'name': 'slm'})
+    return Adam(groups)
+
+
 def main():
     start_time = time.time()
     # 1. Load & Expand Config
@@ -472,7 +492,7 @@ def main():
     # 2. General Regression & Auxiliary Losses (Always populated, controlled via config weights)
     criterion_dict['mse_loss'] = nn.MSELoss()
     criterion_dict['mae_loss'] = nn.L1Loss()  # Added Mean Absolute Error (L1) Loss
-    criterion_dict['tv_loss'] = TotalVariationLoss()
+    criterion_dict['tv_loss'] = TotalVariationLoss(circular=True)
     criterion_dict['spatial_multi_well_loss'] = DynamicSpatialWellLoss(
         x_bound=config.get('spatial_well_x'), 
         y_target=config.get('spatial_well_y'),
@@ -483,10 +503,7 @@ def main():
 
 
     # The penalty shape is a fixed YAML hyperparameter, not an optimizer parameter.
-    params = list(model.parameters())
-    if not config.get('freeze_slm', False):
-        params.append(mask_param)
-    optimizer = Adam(params, lr=config['initial_learning_rate'])
+    optimizer = build_optimizer(model, mask_param, config)
 
     # 2. Setup Scheduler
     # mode='min': We want to reduce LR when loss stops decreasing (minimizing)
@@ -565,8 +582,8 @@ def main():
             early_stopper(val_loss)
             if next_progress['train_seconds']<minimum_training_seconds:
                 early_stopper.early_stop=False
-            current_lr = optimizer.param_groups[0]['lr']
-            print(f"🟢 Epoch {epoch+1} Loss: {loss:.4f}| Val Loss: {val_loss:.4f}| LR: {current_lr:.2e}")
+            lr_parts = [f"{g.get('name', i)}={g['lr']:.2e}" for i, g in enumerate(optimizer.param_groups)]
+            print(f"🟢 Epoch {epoch+1} Loss: {loss:.4f}| Val Loss: {val_loss:.4f}| LR: {' '.join(lr_parts)}")
             if epoch == 0:
                 print_all_gpu_stats()
                 # also save the gpu stats to txt file

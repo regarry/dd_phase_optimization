@@ -16,7 +16,7 @@ def update(root):
  ref=next(e for e in plan['runs'] if e['name']=='one_sided_airy');refpath=Path(ref['output']);refcfg=json.loads((refpath/'capture.json').read_text())['configuration']
  # The analytic Airy field is independent of targets/detection geometry. Reuse
  # only after verifying the entire illumination configuration and axis grid.
- keys=['N','px','slm_px','phase_mask_pixel_size','phase_mask_upsample_factor','wavelength','refractive_index','lens_approach','angular_spectrum_method','lensless_prop_distance','fresnel_lens_focal_length','laser_beam_FWHC','aperature','aberration','c5','c13','lowpass_pinhole_radius_mm','focal_length_2','focal_length_3','focal_length_4','slm_bit_depth']
+ keys=['N','px','slm_px','phase_mask_pixel_size','phase_mask_upsample_factor','wavelength','refractive_index','lens_approach','angular_spectrum_method','lensless_prop_distance','fresnel_lens_focal_length','laser_beam_FWHC','aperature','aberration','c5','c13','lowpass_pinhole_radius_mm','focal_length_2','focal_length_3','focal_length_4','slm_bit_depth','pixel_transfer_enabled','slm_pixel_fill_factor','slm_carrier_period_px','slm_carrier_axis','slm_pixel_normalize_dc','slm_crosstalk_sigma_um']
  allmetrics=[];sources=[]
  for entry in plan['runs']:
   out=Path(entry['output']);meta=json.loads((out/'capture.json').read_text());cfg=meta['configuration']

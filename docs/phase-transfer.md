@@ -53,3 +53,10 @@ Validate through `python -m pytest -q tests`, then run
 job. It performs one full-density forward/backward step for both channel modes,
 checking finite output/loss and nonzero finite phase/detector gradients and
 recording memory and timing. It does not prove statistical model performance.
+
+## Physical 1.15 µm calibration, circular TV, split LRs & `H_pixel`
+
+- Effective sample-plane SLM pitch is `slm_px: 1.15e-6` m (`9.2 µm / 8` relay) with `laser_beam_FWHC: 3.19e-4` m (amplitude sigma for a `4.25 mm / 8 = 0.531 mm` FWHM beam), `lensless_prop_distance: 3.75e-3` m, and `[64, 256, 128]` Rayleigh-matched imaging volume (`num_particles_range: [400, 401]`).
+- `bead_radius` is specified in **micrometers** (`0.5 µm` default) and rasterized via odd sub-pixel supersampling (`bead_supersample >= 9`) in `data/psf_gen.py`, with `expand_config` recording `bead_radius_px`.
+- `training/training.py` enables wrap-invariant `TotalVariationLoss(circular=True)` (`1 - cos(Δφ)`) and builds split Adam parameter groups via `build_optimizer` (`unet_learning_rate: 1.0e-3`, `slm_learning_rate: 5.0e-2`, falling back to `initial_learning_rate`).
+- `OpticsSimulation` optionally applies the Fourier pixel-transfer function `H_pixel` (`pixel_transfer_enabled`, `slm_pixel_fill_factor`, `slm_carrier_period_px`, `slm_carrier_axis`, `slm_pixel_normalize_dc`, `slm_crosstalk_sigma_um`) **once** at SLM launch (`sample_4f` and `lensless`), keeping ASM grid size `2N x 2N` unchanged. Requires `phase_mask_upsample_factor == 1`.

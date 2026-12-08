@@ -52,11 +52,14 @@ export DD_SLURM_PARTITION="YOUR_GPU_PARTITION"
 export DD_SLURM_QOS="YOUR_TRAINING_QOS"
 export DD_SLURM_SMOKE_QOS="YOUR_SHORT_QOS"
 export DD_SLURM_GRES="gpu:2"
+export DD_SLURM_EXCLUDE=""
 export DD_SLURM_TIME="24:00:00"
 # Optional site module names; omit when the activated environment is sufficient.
 export DD_MODULES=""
 bash scripts/slurm/submit_training.sh --dry-run configs/example_training.yaml
 ```
+
+For local convenience without modifying tracked files, copy `.env.example` to gitignored `.env`; `submit_training.sh`, `prepare_verification.py`, and `prepare_batch_sweep.py` load it automatically. Use `python -m scripts.slurm.prepare_verification --write-calibration` to prepare bounded 1-GPU (`calibration` + `pytest` + smoke + `beam_profiler.py`) and 2-GPU (`transfer_smoke` + 2-GPU smoke) Slurm verification scripts, and `python -m scripts.slurm.prepare_batch_sweep --config batch_config.yaml --dry-run` for Slurm batch sweeps.
 
 Omitted account/partition/QoS use Slurm's local defaults; verify them before
 submitting. Typed GPUs may require a site-specific `DD_SLURM_GRES`. The rendered

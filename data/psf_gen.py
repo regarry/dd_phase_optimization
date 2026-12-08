@@ -131,9 +131,16 @@ def generate_psf(config, results_dir):
 def generate_bead_defocus_stack(config, results_dir, setup_defocus_psf=None):
     """Convolves a perfect bead image with the 3D PSF stack."""
     psf_width_pixels = int(config['psf_width_pixels'])
-    bead_radius_px = config['bead_radius'] 
-    bead_intensity = config['bead_intensity']
-    
+    bead_radius_raw = config['bead_radius']
+    bead_radius_um = float(bead_radius_raw)
+    if isinstance(bead_radius_raw, bool) or not np.isfinite(bead_radius_um) or bead_radius_um <= 0.0:
+        raise ValueError('bead_radius must be finite and positive (in micrometers)')
+    raw_px = config.get('px', config.get('pixel_size_meters'))
+    if raw_px is None or isinstance(raw_px, bool) or not np.isfinite(float(raw_px)) or float(raw_px) <= 0.0:
+        raise ValueError('px (in meters) must be finite and positive')
+    pixel_size_m = float(raw_px)
+    bead_intensity = float(config['bead_intensity'])
+
     if setup_defocus_psf is None:
         mat_path = os.path.join(results_dir, 'psf_stack.mat') # Fixed the file name to match save
         if not os.path.exists(mat_path):
@@ -143,16 +150,20 @@ def generate_bead_defocus_stack(config, results_dir, setup_defocus_psf=None):
     else:
         print("Using provided PSF for bead defocus stack generation.")
 
-    y, x = np.ogrid[:psf_width_pixels, :psf_width_pixels]
-    center = (psf_width_pixels - 1) / 2
-    
-    dist_sq_pixels = (x - center)**2 + (y - center)**2
-    bead_ori_img = np.zeros((psf_width_pixels, psf_width_pixels))
-    
-    bead_ori_img[dist_sq_pixels <= bead_radius_px**2] = bead_intensity
-    
-    if bead_radius_px > 0:
-        bead_ori_img = skimage.filters.gaussian(bead_ori_img, sigma=0.5)
+    bead_supersample = max(int(config.get('supersample_factor', 1)), 9)
+    if bead_supersample % 2 == 0:
+        bead_supersample += 1
+    super_width = psf_width_pixels * bead_supersample
+    super_px_um = (pixel_size_m * 1e6) / bead_supersample
+    y, x = np.ogrid[:super_width, :super_width]
+    center = (super_width - 1.0) / 2.0
+    dist_sq_um = ((x - center) ** 2 + (y - center) ** 2) * (super_px_um ** 2)
+
+    bead_super = np.zeros((super_width, super_width), dtype=np.float64)
+    bead_super[dist_sq_um <= bead_radius_um ** 2] = bead_intensity
+    bead_ori_img = bead_super.reshape(
+        psf_width_pixels, bead_supersample, psf_width_pixels, bead_supersample
+    ).mean(axis=(1, 3))
 
     print(f"Convolving {len(setup_defocus_psf)} slices...")
     defocused_beads = []

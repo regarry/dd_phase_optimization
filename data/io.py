@@ -187,6 +187,31 @@ def load_tiff(path):
     # skimage handles multipage tiffs automatically
     return skimage.io.imread(path)
 
+def validate_pixel_transfer_config(config):
+    """Validate optional Fourier pixel-transfer settings; disabled by default."""
+    enabled = bool(config.get('pixel_transfer_enabled', False))
+    if not enabled:
+        return
+    if int(config.get('phase_mask_upsample_factor', 1)) != 1:
+        raise ValueError('pixel_transfer_enabled requires phase_mask_upsample_factor == 1 to avoid double-counting ZOH')
+    fill = config.get('slm_pixel_fill_factor', 1.0)
+    if isinstance(fill, bool) or not np.isfinite(float(fill)) or not (0.0 < float(fill) <= 1.0):
+        raise ValueError('slm_pixel_fill_factor must be in (0, 1]')
+    period = config.get('slm_carrier_period_px', 0.0)
+    if period is not None:
+        if isinstance(period, bool):
+            raise ValueError('slm_carrier_period_px cannot be boolean')
+        period_f = float(period)
+        if not np.isfinite(period_f) or (period_f != 0.0 and abs(period_f) < 2.0):
+            raise ValueError('slm_carrier_period_px must be 0, None, or have |period| >= 2')
+    axis = str(config.get('slm_carrier_axis', 'x')).lower()
+    if axis not in ('x', 'y'):
+        raise ValueError("slm_carrier_axis must be 'x' or 'y'")
+    sigma_um = config.get('slm_crosstalk_sigma_um', 0.0)
+    if isinstance(sigma_um, bool) or not np.isfinite(float(sigma_um)) or float(sigma_um) < 0.0:
+        raise ValueError('slm_crosstalk_sigma_um must be finite and >= 0')
+
+
 def expand_config(config, training_results_dir):
     """
     Calculates derived parameters (pixel sizes, spatial ranges, volumes)
@@ -197,12 +222,19 @@ def expand_config(config, training_results_dir):
     config['training_results_dir'] = training_results_dir
     config['4f_magnification'] = config['focal_length_2'] / config['focal_length_1']
     config['scale_factor'] = config['phase_mask_upsample_factor'] * config['4f_magnification']
-    config['px'] = config['slm_px'] / config['phase_mask_upsample_factor']
+    config['px'] = float(config['slm_px']) / config['phase_mask_upsample_factor']
     pixel_size = config['px']
     if config['lens_approach'] == 'lazy_4f':
         config['N'] = int(config['phase_mask_pixel_size'] * config['scale_factor'])
     else:  
         config['N'] = config['phase_mask_upsample_factor'] * config['phase_mask_pixel_size']
+
+    bead_radius_raw = config['bead_radius']
+    bead_radius_um = float(bead_radius_raw)
+    if isinstance(bead_radius_raw, bool) or not np.isfinite(bead_radius_um) or bead_radius_um <= 0.0:
+        raise ValueError('bead_radius must be finite and positive (in micrometers)')
+    config['bead_radius_px'] = bead_radius_um / (pixel_size * 1e6)
+    validate_pixel_transfer_config(config)
 
     if config["spatial_multi_well_loss_weight"] > 0 or config.get('tissue_spatial_loss_weight',0)>0:
         config["SpatialMulitWellLoss"] = True

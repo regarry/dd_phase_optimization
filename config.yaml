@@ -1,8 +1,8 @@
 # ==========================================
 # 5. BEAD & SAMPLE GENERATION
 # ==========================================
-num_particles_range: [2000, 2001] # [min, max] emitters per image. Strong GPU: [450, 550]
-bead_radius: 0.5          # pixels 1.0 default
+num_particles_range: [400, 401] # [min, max] emitters per image
+bead_radius: 0.5          # [um] (0.5 um radius = 1.0 um diameter microsphere)
 z_coupled_ratio: 0.5
 z_coupled_lateral_jitter_px: 3 # Inclusive +/- sample pixels per x/y axis; 0 preserves aligned pairs
 z_coupled_spacing_range: [1, 5] # need to change the code so that the z coupled beads are only generated around the in focus plane
@@ -22,6 +22,8 @@ accumulation_steps: 32       # Required positive integer: microbatches per optim
 max_epochs: 1000 #1000            # 200
 save_epoch_interval: 2
 initial_learning_rate: 1.0e-1
+unet_learning_rate: 1.0e-3
+slm_learning_rate: 5.0e-2
 gradient_checkpointing: False
 quantize_slm: True # this is to show we are using quantized training now, not actually implemented as a config variable
 
@@ -42,7 +44,7 @@ dice_loss_weight: 0 # F1 score aka DICE loss weight
 mae_loss_weight: 0 # l1 loss or mean absolute error loss weight
 mse_loss_weight: 0 # l2 loss or mean squared error loss weight
 spatial_multi_well_loss_weight: 0.0
-tv_loss_weight: 0.0        # Weight for the total variation loss of the phase mask
+tv_loss_weight: 0.01        # Weight for circular total variation loss of the phase mask
 convolve_psf_ground_truth: True # whether to convolve the PSF with the ground truth for training instead of boolean labels (doesnt work with 3 classes)
 
 freeze_unet: False # whether to freeze the unet weights during training (only optimize the phase mask)
@@ -79,7 +81,7 @@ focal_length_4: 40.0e-3
 focal_length_5: 1.0e-3    # illumination objective lens (mitutoyo 10x M PLAN APO obj with 200mm tube lens)
 fresnel_lens_focal_length: 3.75e-3
 cylinder_focal_length: 3.75e-3
-lensless_prop_distance: 3.75e-3 #6.6e-3 is ideal with 4.0 axicon this may exceed the asm limit of 3.65mm but should allow for high spatial freq features# Propagation distance from SLM for lensless imaging [m]
+lensless_prop_distance: 3.75e-3 # Within 4.83mm padded ASM limit at 1.15um and near 4.0 deg Bessel peak
 extra_prop_distance: 25.0e-3 # prop distance after 4f focal plane [m]
 
 # Optical Setup Configuration
@@ -93,20 +95,26 @@ lowpass_pinhole_radius_mm: 2.7 # radius of lowpass pinhole in mm for ASM simulat
 # ==========================================
 # 3. SLM & PHASE MASK
 # ==========================================
-slm_px: 1.00e-6 # if 9.2um slm and we have 8x mag then 1.15 but round down to 1um            # Physical pixel size of the SLM [m]
+slm_px: 1.15e-6 # Physical 9.2um SLM pitch with 8x relay demagnification [m]
 phase_mask_pixel_size: 1024 # Number of pixels on the SLM side (resolution)
 initial_phase_mask: "axicon"
 bessel_half_cone_angle_degrees: 4.0 # 0.5 max on galvo mirror then x8 so 4.0
 airy_alpha: 1.0e-1 #Controls the cubic strength and dictates the "bending" trajectory of the Airy beam.
 cylinder_axis: "x" # axis of the cylindrical lens if using cylindrical phase mask (x or y)
 phase_mask_upsample_factor: 1 # Scale factor for phase mask upsampling (simulation vs physical)
+pixel_transfer_enabled: True
+slm_pixel_fill_factor: 1.0
+slm_carrier_period_px: 4.0
+slm_carrier_axis: "x"
+slm_pixel_normalize_dc: False
+slm_crosstalk_sigma_um: 0.0
 
 # ==========================================
 # 4. SIMULATION GRID & RESOLUTION
 # ==========================================
 
 # ***************** want to change this to input meters not px?
-image_volume: [64, 1024, 128] #  0 means auto for first index # the first two dimensions should be powers of 2 for the u-net [y, x, z] volume of imaging in px (camera coordinates)
+image_volume: [64, 256, 128] # [y, x, z] in pixels; x=256px (294.4um) matches pinhole-limited confocal span
 ratio_input_output_image_size: 1 # default with Unet 1, with ResNet 4
 
 # ==========================================
@@ -114,7 +122,7 @@ ratio_input_output_image_size: 1 # default with Unet 1, with ResNet 4
 # ==========================================
 bead_intensity: 1.0       # arbitrary units
 illumination_scaling_factor: 1.0
-laser_beam_FWHC: 0.5e-3 # 0.072e-3    # [m] FWHM of Gaussian beam
+laser_beam_FWHC: 3.19e-4 # [m] amplitude sigma for 4.25mm physical FWHM / 8x = 0.531mm -> 0.531/(2*sqrt(ln2))
 
 #max_intensity_conv: 8.0e+10 # convol: 5.0e+10, fresnel: 5e4
 #max_intensity_fresnel: 5.0e+4
@@ -130,10 +138,12 @@ num_z_steps: 200           # Simulation steps/planes across the z-range
 # 7. CAMERA & NOISE MODEL
 # ==========================================
 quantum_efficiency: 0.6   # (0-1)
-dark_current_mean: 120    # Mean dark current electrons per pixel
-read_noise_std: 60        # most significant SNR killer # Read noise std dev in electrons RMS
+dark_current_mean: 10     # Mean dark current electrons per pixel
+read_noise_std: 15        # Read noise std dev in electrons RMS
 camera_gain: 0.46           # Electrons per ADU
 camera_max_adu: 65535      # 16-bit depth
+camera_exposure_mode: "fixed"
+fixed_exposure_scale: 0.900144 # Calibrated 1x focused-Gaussian scale
 robust_max_percentile: 0.999 # percentile for robust max calculation for normalization of simulated images
 target_saturation_ratio: 0.01 # target saturation ratio for simulated images (used to scale the bead intensity during training)
 epsilon: 1.0e-6              # small constant to prevent division by zero in normalization

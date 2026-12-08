@@ -20,13 +20,15 @@ class TotalVariationLoss(nn.Module):
     """
     A PyTorch module to calculate the anisotropic total variation loss.
     """
-    def __init__(self, weight=1.0):
+    def __init__(self, weight=1.0, circular=False):
         """
         Args:
             weight (float): The weight for the TV loss in the total loss calculation.
+            circular (bool): When True, compute wrap-invariant circular phasor TV.
         """
         super(TotalVariationLoss, self).__init__()
         self.weight = weight
+        self.circular = bool(circular)
 
     def forward(self, img):
         """
@@ -39,28 +41,20 @@ class TotalVariationLoss(nn.Module):
         Returns:
             torch.Tensor: The weighted total variation loss.
         """
-        # Get the image dimensions
-        #if dim == 4:
-    
         if img.dim() == 2:
-            # unsqueeze to add batch and channel dimensions
             img = img.unsqueeze(0).unsqueeze(0)
-            
         elif img.dim() == 3:
             img = img.unsqueeze(0)
-            
-        batch_size, channels, height, width = img.shape
 
-        # Calculate the horizontal and vertical differences using slicing
-        # This is more memory-efficient than using convolutions.
+        batch_size = img.shape[0]
         horizontal_diff = img[:, :, :, 1:] - img[:, :, :, :-1]
         vertical_diff = img[:, :, 1:, :] - img[:, :, :-1, :]
-        
-        # Calculate the L1 norm of the differences
-        # We sum over all dimensions to get a single scalar loss value.
+
+        if self.circular:
+            tv_loss = (1.0 - torch.cos(horizontal_diff)).mean() + (1.0 - torch.cos(vertical_diff)).mean()
+            return self.weight * tv_loss
+
         tv_loss = torch.sum(torch.abs(horizontal_diff)) + torch.sum(torch.abs(vertical_diff))
-        
-        # Normalize by the number of elements in the batch and apply the weight
         return self.weight * tv_loss / batch_size
 
 # This function creates a 2D gaussian filter with std=1, without normalization.
@@ -391,8 +385,17 @@ class OpticsSimulation(nn.Module):
         self.device = device
         self.bfp_dir = config["bfp_dir"]
         self.magnification_factor = config.get('4f_magnification', 0.0)
-        self.slm_px = config.get('slm_px', config['px'])  # physical pixel size of the SLM
-        self.px = config['px']  #the pixel size used
+        self.slm_px = float(config.get('slm_px', config['px']))  # physical pixel size of the SLM
+        self.px = float(config['px'])  # the pixel size used
+        from data.io import validate_pixel_transfer_config
+        validate_pixel_transfer_config(config)
+        self.pixel_transfer_enabled = bool(config.get('pixel_transfer_enabled', False))
+        self.slm_pixel_fill_factor = float(config.get('slm_pixel_fill_factor', 1.0))
+        period = config.get('slm_carrier_period_px', 0.0)
+        self.slm_carrier_period_px = 0.0 if period is None else float(period)
+        self.slm_carrier_axis = str(config.get('slm_carrier_axis', 'x')).lower()
+        self.slm_pixel_normalize_dc = bool(config.get('slm_pixel_normalize_dc', False))
+        self.slm_crosstalk_sigma_um = float(config.get('slm_crosstalk_sigma_um', 0.0))
         self.wavelength = config['wavelength']
         self.focal_length_1 = config['focal_length_1']
         self.laser_beam_FWHM = config.get('laser_beam_FWHM',config.get('laser_beam_FWHC'))
@@ -533,6 +536,12 @@ class OpticsSimulation(nn.Module):
         # Unpadded (N) for quick approximations or memory-constrained tasks
         gamma_unpadded = self._generate_gamma((self.N, self.N))
 
+        h_pixel_padded = (
+            self._build_fourier_pixel_transfer((2 * self.N, 2 * self.N))
+            if self.pixel_transfer_enabled
+            else None
+        )
+
         # read bead defocus stack
         # Load all TIFF images sequentially 
         #bead_defocus_dir = os.path.join(training_results_dir, 'bead_defocus_imgs')
@@ -583,6 +592,7 @@ class OpticsSimulation(nn.Module):
         # 3. Register Angular Spectrum Propagation Constant
         self.register_buffer('gamma_padded', gamma_padded)
         self.register_buffer('gamma_unpadded', gamma_unpadded)
+        self.register_buffer('h_pixel_padded', h_pixel_padded)
         #self.register_buffer('evanescent_mask_padded', evanescent_mask_padded)
         #self.register_buffer('evanescent_mask_unpadded', evanescent_mask_unpadded)
 
@@ -639,6 +649,36 @@ class OpticsSimulation(nn.Module):
         gamma = torch.sqrt(torch.clamp(argument, min=0))
         
         return gamma.float()#, evanescent_mask.float()
+
+    def _build_fourier_pixel_transfer(self, grid_size, device=None):
+        """Build Fourier-domain SLM pixel aperture & crosstalk transfer function H_pixel."""
+        ny, nx = grid_size
+        target_device = self.device if device is None else device
+        fx = torch.fft.fftfreq(nx, d=self.px, device=target_device)
+        fy = torch.fft.fftfreq(ny, d=self.px, device=target_device)
+        FX, FY = torch.meshgrid(fx, fy, indexing='xy')
+        period = self.slm_carrier_period_px
+        f_carrier = 0.0 if period == 0.0 else 1.0 / (period * self.slm_px)
+        fx_eff = FX + (f_carrier if self.slm_carrier_axis == 'x' else 0.0)
+        fy_eff = FY + (f_carrier if self.slm_carrier_axis == 'y' else 0.0)
+        h_pix = (
+            torch.sinc(self.slm_pixel_fill_factor * self.slm_px * fx_eff)
+            * torch.sinc(self.slm_pixel_fill_factor * self.slm_px * fy_eff)
+        )
+        if self.slm_pixel_normalize_dc and f_carrier != 0.0:
+            dc_gain = torch.sinc(torch.tensor(
+                self.slm_pixel_fill_factor / period,
+                device=target_device,
+                dtype=h_pix.dtype,
+            ))
+            h_pix = h_pix / dc_gain
+        if self.slm_crosstalk_sigma_um > 0.0:
+            sigma_m = self.slm_crosstalk_sigma_um * 1e-6
+            mtf = torch.exp(-2.0 * (np.pi * sigma_m) ** 2 * (fx_eff ** 2 + fy_eff ** 2))
+            if self.slm_pixel_normalize_dc and f_carrier != 0.0:
+                mtf = mtf / float(np.exp(-2.0 * (np.pi * sigma_m * f_carrier) ** 2))
+            h_pix = h_pix * mtf
+        return h_pix.float()
         
     def circular_aperture(self, arr, max_pixel_radius=None):
         """
@@ -747,7 +787,7 @@ class OpticsSimulation(nn.Module):
                     
         return is_safe
      
-    def angular_spectrum_propagation(self, input_field, z, pad=True, debug=False, r_pinhole = None, return_power_audit=False):
+    def angular_spectrum_propagation(self, input_field, z, pad=True, debug=False, r_pinhole = None, return_power_audit=False, apply_pixel_transfer=False):
         """
         ASM propagation.
         Args:
@@ -809,6 +849,12 @@ class OpticsSimulation(nn.Module):
             
         else:
             H = torch.exp(phase) #* mask
+
+        if apply_pixel_transfer and getattr(self, 'pixel_transfer_enabled', False):
+            h_pix = getattr(self, 'h_pixel_padded', None)
+            if not pad or h_pix is None or tuple(h_pix.shape) != tuple(H.shape[-2:]) or h_pix.device != H.device:
+                h_pix = self._build_fourier_pixel_transfer(tuple(H.shape[-2:]), device=H.device)
+            H = H * h_pix
 
         # if debug:
         #     # Visualization logic (using fftshift for human readability)
@@ -1070,7 +1116,12 @@ class OpticsSimulation(nn.Module):
         Ta = torch.exp(1j * phase_mask) # amplitude transmittance (in our case the slm reflectance)
         Ta = Ta[None, None, :]
         Uo = self.incident_gaussian * Ta # light directly behind the SLM (or in our case reflected from the SLM)
-        output_layer = self.angular_spectrum_propagation(Uo, self.lensless_prop_distance/self.px, pad=True) # infront of lens
+        output_layer = self.angular_spectrum_propagation(
+            Uo,
+            self.lensless_prop_distance/self.px,
+            pad=True,
+            apply_pixel_transfer=getattr(self, 'pixel_transfer_enabled', False),
+        ) # infront of lens
         return output_layer
     
     def sample_4f(self, phase_mask):
@@ -1110,11 +1161,25 @@ class OpticsSimulation(nn.Module):
         Uo = self.incident_gaussian * Ta * aperture
         if self.config['angular_spectrum_method'] == True:
             r_pinhole = self.config.get("lowpass_pinhole_radius_mm", 0) * 1e-3  # Convert mm to meters) # infront of lens
-            if  r_pinhole > 0:
+            apply_pix = getattr(self, 'pixel_transfer_enabled', False)
+            if r_pinhole > 0:
                 print("Applying low-pass pinhole filter in the Fourier domain.")
-                output_layer = self.angular_spectrum_propagation(Uo, self.lensless_prop_distance/self.px, pad=True, debug = self.debug_asm, r_pinhole = r_pinhole)
+                output_layer = self.angular_spectrum_propagation(
+                    Uo,
+                    self.lensless_prop_distance/self.px,
+                    pad=True,
+                    debug=self.debug_asm,
+                    r_pinhole=r_pinhole,
+                    apply_pixel_transfer=apply_pix,
+                )
             else:
-                output_layer = self.angular_spectrum_propagation(Uo, self.lensless_prop_distance/self.px, pad=True, debug = self.debug_asm)
+                output_layer = self.angular_spectrum_propagation(
+                    Uo,
+                    self.lensless_prop_distance/self.px,
+                    pad=True,
+                    debug=self.debug_asm,
+                    apply_pixel_transfer=apply_pix,
+                )
         else:
             output_layer = self.fresnel_propagation(Uo, self.lensless_prop_distance/self.px) # infront of lens
         return output_layer
