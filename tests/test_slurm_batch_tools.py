@@ -79,3 +79,26 @@ def test_prepare_batch_sweep_replaces_placeholders_without_modifying_template(tm
     assert '#SBATCH --exclude=gpu19' in sbatch_text
     assert 'training.training' in sbatch_text
     assert Path('batch_config.yaml').read_text(encoding='utf-8') == template_before
+
+
+def test_probe_max_beads_search_and_script(tmp_path):
+    from scripts.slurm.probe_max_beads import prepare_job, search_capacity
+
+    def fake_runner(limit):
+        def _run(n):
+            if n <= limit:
+                return dict(num_beads=n, ok=True, oom=False, peak_allocated_gb=n * 0.02, peak_reserved_gb=n * 0.025, total_gpu_gb=45.0)
+            return dict(num_beads=n, ok=False, oom=True, error='CUDA out of memory')
+        return _run
+
+    summary = search_capacity('batch_config.yaml', tmp_path / 'up', start=600, step=200, precision=25, max_beads=2000, runner=fake_runner(1130))
+    assert 1105 <= summary['max_safe_beads'] <= 1130
+    assert summary['first_oom_beads'] > summary['max_safe_beads']
+
+    down = search_capacity('batch_config.yaml', tmp_path / 'down', start=600, step=200, precision=25, max_beads=2000, runner=fake_runner(350))
+    assert 325 <= down['max_safe_beads'] <= 350
+
+    manifest = prepare_job(Path.cwd(), config_path='batch_config.yaml', output_dir=tmp_path / 'job', submit=False)
+    script = Path(manifest['script']).read_text(encoding='utf-8')
+    assert '#SBATCH --gres=gpu:l40s:1' in script
+    assert 'scripts.slurm.probe_max_beads search' in script
