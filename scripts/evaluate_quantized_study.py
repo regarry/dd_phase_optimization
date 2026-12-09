@@ -30,11 +30,39 @@ from training.checkpoint import read_checkpoint
 from utils.beam_metrics import lobe_width, power_interval
 
 
+def _loss_details(raw_cfg):
+    items = []
+    if raw_cfg.get('ce_loss_weight', 0):
+        if int(raw_cfg.get('num_classes', 1)) == 3:
+            items.append(('CrossEntropyLoss (3-class)', raw_cfg['ce_loss_weight'], f"weights={raw_cfg.get('ce_class_weights')}"))
+        else:
+            items.append(('BCEWithLogitsLoss', raw_cfg['ce_loss_weight'], '1-class'))
+    if raw_cfg.get('dice_loss_weight', 0):
+        kind = 'MultiClassDiceLoss' if int(raw_cfg.get('num_classes', 1)) == 3 else 'BinaryDiceLoss'
+        items.append((kind, raw_cfg['dice_loss_weight'], ''))
+    if raw_cfg.get('tv_loss_weight', 0):
+        items.append(('Circular TotalVariationLoss', raw_cfg['tv_loss_weight'], '1 - cos(dphi)'))
+    if raw_cfg.get('tissue_spatial_loss_weight', 0):
+        items.append((
+            'TissueAwareProfileLoss (two_sided)',
+            raw_cfg['tissue_spatial_loss_weight'],
+            f"tissue_z={raw_cfg.get('tissue_z_bounds_um')} um, core_half={raw_cfg.get('tissue_core_halfwidth_um')} um, min_frac={raw_cfg.get('tissue_core_min_fraction')}, floor_w={raw_cfg.get('tissue_core_floor_weight')}",
+        ))
+    if raw_cfg.get('spatial_multi_well_loss_weight', 0):
+        items.append(('DynamicSpatialWellLoss', raw_cfg['spatial_multi_well_loss_weight'], ''))
+    if raw_cfg.get('mae_loss_weight', 0):
+        items.append(('L1Loss', raw_cfg['mae_loss_weight'], ''))
+    if raw_cfg.get('mse_loss_weight', 0):
+        items.append(('MSELoss', raw_cfg['mse_loss_weight'], ''))
+    return items
+
+
 def evaluate_run(name, run_dir, out_dir, count=8):
     out_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = run_dir / 'checkpoints/latest.pt'
     state = read_checkpoint(ckpt_path)
     cfg = dict(state['config'])
+    raw_cfg = dict(state['raw_config'])
     cfg['SpatialMulitWellLoss'] = False
     gpu_count = torch.cuda.device_count()
     initialize_cuda_metrics(torch.cuda, gpu_count)
@@ -56,7 +84,7 @@ def evaluate_run(name, run_dir, out_dir, count=8):
     classes = 2 if cfg['num_classes'] == 1 else cfg['num_classes']
     matrices = {'fresh': np.zeros((classes, classes), dtype=np.int64),
                 'saved_validation': np.zeros((classes, classes), dtype=np.int64)}
-    sample_cam, sample_truth = None, None
+    sample_cam, sample_truth, sample_prob, sample_pred, sample_xyz = None, None, None, None, None
 
     with torch.no_grad():
         for group, i, xyz, target in cases:
@@ -68,13 +96,19 @@ def evaluate_run(name, run_dir, out_dir, count=8):
             camera = model.physics(phase, xyz_t[None].to('cuda:0'))
             logits = model.unet(camera)
             if classes == 2:
-                pred = (logits.sigmoid().squeeze() >= 0.5).cpu().numpy().astype(np.int64)
+                prob = logits.sigmoid().squeeze().cpu().numpy()
+                pred = (prob >= 0.5).astype(np.int64)
             else:
-                pred = logits.softmax(1).squeeze(0).argmax(0).cpu().numpy().astype(np.int64)
+                probs = logits.softmax(1).squeeze(0).cpu().numpy()
+                prob = probs[1]
+                pred = probs.argmax(0)
             matrices[group] += confusion(truth, pred, classes)
             if group == 'fresh' and i == 0:
                 sample_cam = camera.squeeze().cpu().numpy() * cfg['camera_max_adu']
                 sample_truth = truth
+                sample_prob = prob
+                sample_pred = pred
+                sample_xyz = xyz_t.cpu().numpy()
 
         # 1. FFT of the quantized phase mask (transmittance exp(1j * phase))
         ta = torch.exp(1j * phase.to(torch.complex64))
@@ -138,26 +172,48 @@ def evaluate_run(name, run_dir, out_dir, count=8):
     fig.savefig(out_dir / 'phase_fft.png', dpi=150)
     plt.close(fig)
 
-    # D. Camera-only diagnostics (no expected image)
-    pts = np.argwhere(sample_truth == 1)
-    cy, cx = pts[0] if len(pts) else np.array(sample_cam.shape) // 2
-    y0 = max(0, int(cy) - 24)
-    x0 = max(0, int(cx) - 24)
-    crop = sample_cam[y0:min(y0 + 49, sample_cam.shape[0]), x0:min(x0 + 49, sample_cam.shape[1])]
+    # D. Detection performance panel: Camera + TP/FP/FN overlay, Ground Truth, Probabilities
     hi = max(1.0, float(np.quantile(sample_cam, 0.998)))
-    fig, axes = plt.subplots(2, 1, figsize=(11, 5.5))
-    for ax, img, title in [(axes[0], sample_cam, 'Simulated Camera ADU (0–99.8th pct)'),
-                           (axes[1], crop, 'Local Camera Crop')]:
-        im = ax.imshow(img, cmap='gray', vmin=0, vmax=hi, aspect='equal')
-        ax.set_title(title)
-        fig.colorbar(im, ax=ax, label='ADU')
-    fig.suptitle(name)
+    tp_pts = np.argwhere((sample_truth == 1) & (sample_pred == 1))
+    fp_pts = np.argwhere((sample_truth != 1) & (sample_pred == 1))
+    fn_pts = np.argwhere((sample_truth == 1) & (sample_pred != 1))
+    fig, axes = plt.subplots(3, 1, figsize=(11, 8.5), sharex=True, sharey=True)
+    axes[0].imshow(sample_cam, cmap='gray', vmin=0, vmax=hi, aspect='equal')
+    if len(tp_pts):
+        axes[0].scatter(tp_pts[:, 1], tp_pts[:, 0], s=28, facecolors='none', edgecolors='lime', linewidths=1.2, label=f'TP ({len(tp_pts)})')
+    if len(fp_pts):
+        axes[0].scatter(fp_pts[:, 1], fp_pts[:, 0], s=28, facecolors='none', edgecolors='magenta', linewidths=1.2, label=f'FP ({len(fp_pts)})')
+    if len(fn_pts):
+        axes[0].scatter(fn_pts[:, 1], fn_pts[:, 0], s=28, facecolors='none', edgecolors='red', linewidths=1.2, label=f'FN ({len(fn_pts)})')
+    axes[0].set_title(f'{name} | Camera ADU + Detection Overlay')
+    axes[0].legend(loc='upper right', fontsize=8, framealpha=0.8)
+    axes[1].imshow((sample_truth == 1).astype(float), cmap='gray', vmin=0, vmax=1, aspect='equal')
+    axes[1].set_title('Ground Truth (Bead Class = 1)')
+    im_p = axes[2].imshow(sample_prob, cmap='viridis', vmin=0, vmax=1, aspect='equal')
+    axes[2].set_title('Detection Probability (Bead Class)')
+    fig.colorbar(im_p, ax=axes[2], fraction=0.02, pad=0.02)
     fig.tight_layout()
-    fig.savefig(out_dir / 'camera_diagnostics.png', dpi=150)
+    fig.savefig(out_dir / 'detection_panel.png', dpi=150)
     plt.close(fig)
 
-    # E. Beam profile & FOV widths
-    fig, ax = plt.subplots(figsize=(8, 4))
+    # E. Confusion matrix (fresh scenes)
+    cm = matrices['fresh']
+    cm_pct = cm / np.maximum(cm.sum(axis=1, keepdims=True), 1) * 100.0
+    labels = ['Bg', 'Bead'] if classes == 2 else ['Bg', 'Bead', 'Between']
+    fig, ax = plt.subplots(figsize=(4.5, 4))
+    ax.imshow(cm_pct, cmap='Blues', vmin=0, vmax=100)
+    ax.set(xticks=range(classes), yticks=range(classes), xticklabels=labels, yticklabels=labels,
+           xlabel='Predicted', ylabel='True', title=f'{name} | Fresh Confusion Matrix')
+    for r in range(classes):
+        for c in range(classes):
+            ax.text(c, r, f'{cm[r, c]}\n({cm_pct[r, c]:.1f}%)', ha='center', va='center',
+                    color='white' if cm_pct[r, c] > 50 else 'black', fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out_dir / 'confusion_matrix.png', dpi=150)
+    plt.close(fig)
+
+    # F. Beam profile, bead overlay, and static cross-sections
+    fig, ax = plt.subplots(figsize=(8.5, 4.2))
     im = ax.imshow(
         beam_2d.T,
         aspect='auto',
@@ -170,6 +226,73 @@ def evaluate_run(name, run_dir, out_dir, count=8):
     fig.tight_layout()
     fig.savefig(out_dir / 'beam_profile.png', dpi=150)
     plt.close(fig)
+
+    # Bead locations overlaid on beam profile, color-coded by detection outcome
+    fig, ax = plt.subplots(figsize=(8.5, 4.2))
+    ax.imshow(
+        beam_2d.T,
+        aspect='auto',
+        origin='lower',
+        extent=[x_um[0], x_um[-1], z_axis[0], z_axis[-1]],
+        cmap='inferno',
+    )
+    bx_um = (sample_xyz[:, 0] - width / 2.0) * px_um
+    bz_um = sample_xyz[:, 2] * px_um
+    in_z = np.abs(sample_xyz[:, 2]) <= 150.0 / px_um
+    in_focus = sample_xyz[:, 2] == 0
+    oof = in_z & (~in_focus)
+    ax.scatter(bx_um[oof], bz_um[oof], s=6, c='cyan', alpha=0.35, label='Out-of-focus')
+    tp_b, fn_b = [], []
+    for idx_b in np.where(in_focus)[0]:
+        xi = int(round(sample_xyz[idx_b, 0]))
+        yi = int(round(sample_xyz[idx_b, 1]))
+        if 0 <= yi < sample_pred.shape[0] and 0 <= xi < sample_pred.shape[1] and sample_pred[yi, xi] == 1:
+            tp_b.append(idx_b)
+        else:
+            fn_b.append(idx_b)
+    if tp_b:
+        ax.scatter(bx_um[tp_b], bz_um[tp_b], s=32, c='lime', edgecolors='black', linewidths=0.5, label=f'In-focus TP ({len(tp_b)})')
+    if fn_b:
+        ax.scatter(bx_um[fn_b], bz_um[fn_b], s=32, c='red', edgecolors='black', linewidths=0.5, label=f'In-focus FN ({len(fn_b)})')
+    ax.set(xlabel='Propagation x (µm)', ylabel='Thickness z (µm)', xlim=(x_um[0], x_um[-1]), ylim=(z_axis[0], z_axis[-1]),
+           title=f'{name} | Beam Profile + Bead Detection Overlay')
+    ax.legend(loc='upper right', fontsize=8, framealpha=0.85)
+    fig.tight_layout()
+    fig.savefig(out_dir / 'beam_bead_overlay.png', dpi=150)
+    plt.close(fig)
+
+    # Static cross-sections along beam profile
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for target_x in (-120.0, -60.0, 0.0, 60.0, 120.0):
+        xi = int(np.argmin(np.abs(x_um - target_x)))
+        prof = beam_2d[xi]
+        ax.plot(z_axis, prof / max(float(prof.max()), 1e-12), label=f'x={x_um[xi]:.0f} µm')
+    ax.set(xlabel='Thickness z (µm)', ylabel='Normalized Intensity', title=f'{name} | Static Beam Cross-Sections')
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.25)
+    fig.tight_layout()
+    fig.savefig(out_dir / 'beam_cross_sections.png', dpi=150)
+    plt.close(fig)
+
+    # Spatial loss plot for two_sided
+    has_spatial = bool(raw_cfg.get('tissue_spatial_loss_weight', 0) > 0)
+    if has_spatial:
+        fig, ax = plt.subplots(figsize=(8, 4))
+        tlo, thi = raw_cfg['tissue_z_bounds_um']
+        half = raw_cfg['tissue_core_halfwidth_um']
+        ax.axvspan(tlo, thi, color='orange', alpha=0.12, label=f'Penalized tissue [{tlo}, {thi}] µm')
+        ax.axvspan(-half, half, color='green', alpha=0.18, label=f'Core [±{half} µm]')
+        for target_x in (-120.0, 0.0, 120.0):
+            xi = int(np.argmin(np.abs(x_um - target_x)))
+            prof = beam_2d[xi]
+            ax.plot(z_axis, prof / max(float(prof.max()), 1e-12), label=f'x={x_um[xi]:.0f} µm')
+        ax.set(xlabel='Thickness z (µm)', ylabel='Normalized Intensity',
+               title=f'{name} | Spatial Loss Geometry (weight={raw_cfg["tissue_spatial_loss_weight"]})')
+        ax.legend(fontsize=8)
+        ax.grid(alpha=0.25)
+        fig.tight_layout()
+        fig.savefig(out_dir / 'spatial_loss_profile.png', dpi=150)
+        plt.close(fig)
 
     fov_rows = []
     for loc, idx in [('left edge', 0), ('center', len(x_um) // 2), ('right edge', len(x_um) - 1)]:
@@ -192,6 +315,8 @@ def evaluate_run(name, run_dir, out_dir, count=8):
         train_hours=state.get('progress', {}).get('train_seconds', 0) / 3600.0,
         final_train_loss=float(train_l[-1]),
         final_val_loss=float(val_l[-1]),
+        losses=[dict(name=n, weight=w, details=d) for n, w, d in _loss_details(raw_cfg)],
+        has_spatial=has_spatial,
         scores=scores,
         fov_widths=fov_rows,
     )
@@ -226,21 +351,35 @@ def render_html(report_dir, summaries):
             for r in s['fov_widths']
         )
         name = s['run']
+        loss_trs = ''.join(
+            f"<tr><td>{l['name']}</td><td>{l['weight']}</td><td>{l['details']}</td></tr>"
+            for l in s['losses']
+        )
+        spatial_html = (
+            f'<h3>Spatial Loss Profile</h3><img src="{name}/spatial_loss_profile.png">'
+            if s.get('has_spatial') else ''
+        )
         sections.append(f'''<section>
 <h2>{name}</h2>
 <p><b>Epochs:</b> {s['epochs']} | <b>Train time:</b> {s['train_hours']:.2f} h |
 <b>Fresh Bead F1:</b> {f1_f} (P={bead_fresh['precision'] or 0:.3f}, R={bead_fresh['recall'] or 0:.3f}) |
 <b>Saved Val Bead F1:</b> {f1_v}</p>
+<h3>Loss Functions &amp; Relative Weights</h3>
+<table><thead><tr><th>Loss Function</th><th>Weight</th><th>Configuration</th></tr></thead><tbody>{loss_trs}</tbody></table>
 <h3>Training &amp; Validation Loss</h3>
 <img src="{name}/loss_history.png">
+<h3>Detection Performance (Sensor ADU + TP/FP/FN Overlay, Ground Truth, Probabilities &amp; Confusion Matrix)</h3>
+<img src="{name}/detection_panel.png">
+<img src="{name}/confusion_matrix.png">
 <h3>Learned Phase Mask &amp; Field at FFT of Phase Mask</h3>
 <img src="{name}/phase_mask.png">
 <img src="{name}/phase_fft.png">
-<h3>Illumination Beam Profile &amp; FOV Widths</h3>
+<h3>Illumination Beam Profile, Bead Overlay, Static Cross-Sections &amp; FOV Widths</h3>
 <img src="{name}/beam_profile.png">
+<img src="{name}/beam_bead_overlay.png">
+<img src="{name}/beam_cross_sections.png">
+{spatial_html}
 <table><thead><tr><th>Location</th><th>x (µm)</th><th>Main lobe 1/e (µm)</th><th>OS 63% (µm)</th><th>Peak z (µm)</th></tr></thead><tbody>{fov_trs}</tbody></table>
-<h3>Camera Diagnostics</h3>
-<img src="{name}/camera_diagnostics.png">
 </section>''')
 
     html = f'''<!DOCTYPE html>
