@@ -273,7 +273,7 @@ def evaluate_run(name, run_dir, out_dir, count=8):
         extent=[x_um[0], x_um[-1], z_axis[0], z_axis[-1]],
         cmap='inferno',
     )
-    bx_um = (sample_xyz[:, 0] - width / 2.0) * px_um
+    bx_um = (sample_xyz[:, 0] - int(cfg['image_volume'][1]) / 2.0) * px_um
     bz_um = sample_xyz[:, 2] * px_um
     in_z = np.abs(sample_xyz[:, 2]) <= 150.0 / px_um
     in_focus = sample_xyz[:, 2] == 0
