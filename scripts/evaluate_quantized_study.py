@@ -121,7 +121,7 @@ def evaluate_run(name, run_dir, out_dir, count=8):
 
         # H_pixel and H_LP on the N x N grid
         ny, nx = phase.shape
-        h_pix = torch.fft.fftshift(sim.pixel_transfer_function(ny, nx)).abs().cpu().numpy()
+        h_pix = torch.fft.fftshift(sim._build_fourier_pixel_transfer((ny, nx), device=phase.device)).abs().cpu().numpy()
         fx = torch.fft.fftshift(torch.fft.fftfreq(nx, d=sim.px, device='cuda:0'))
         fy = torch.fft.fftshift(torch.fft.fftfreq(ny, d=sim.px, device='cuda:0'))
         FX, FY = torch.meshgrid(fx, fy, indexing='xy')
