@@ -111,42 +111,50 @@ def evaluate_run(name, run_dir, out_dir, count=8):
                 sample_pred = pred
                 sample_xyz = xyz_t.cpu().numpy()
 
-        # 1. FFT intensity of the quantized phase mask (|FFT|^2)
+        # 1. FFT intensity of the quantized phase mask (|FFT|^2) & Transfer Functions
         ta = torch.exp(1j * phase.to(torch.complex64))
         fft_int = torch.fft.fftshift(torch.fft.fft2(ta)).abs().square().cpu().numpy()
         sim = model.physics.replicas[0]
         launch = sim.incident_gaussian.to('cuda:0') * ta
-        fft_launch_int = torch.fft.fftshift(torch.fft.fft2(launch)).abs().square().cpu().numpy()
+        fft_launch_c = torch.fft.fftshift(torch.fft.fft2(launch))
+        fft_launch_int = fft_launch_c.abs().square().cpu().numpy()
 
-        # 2. Illumination beam profile & 2D (y, z) cross-sections
+        # H_pixel and H_LP on the N x N grid
+        ny, nx = phase.shape
+        h_pix = torch.fft.fftshift(sim.pixel_transfer_function(ny, nx)).abs().cpu().numpy()
+        fx = torch.fft.fftshift(torch.fft.fftfreq(nx, d=sim.px, device='cuda:0'))
+        fy = torch.fft.fftshift(torch.fft.fftfreq(ny, d=sim.px, device='cuda:0'))
+        FX, FY = torch.meshgrid(fx, fy, indexing='xy')
+        r_pinhole = float(cfg.get('lowpass_pinhole_radius_mm', 0)) * 1e-3
+        f_max = (r_pinhole * sim.focal_length_3) / (sim.wavelength * sim.focal_length_2 * sim.focal_length_4)
+        h_lp = (torch.sqrt(FX ** 2 + FY ** 2) <= f_max).float().cpu().numpy() if r_pinhole > 0 else np.ones_like(h_pix)
+        h_comb = h_pix * h_lp
+        fft_mod_int = (fft_launch_c.cpu().numpy() * h_comb)
+        fft_mod_int = np.abs(fft_mod_int) ** 2
+
+        # 2. Illumination beam profile & 2D (y, z) cross-sections every 10 um, 100 um beyond bead_volume
         px_um = float(sim.px) * 1e6
-        width = int(cfg['image_volume'][1])
-        x_um = np.linspace(-width // 2 + 4, width // 2 - 4, 33) * px_um
+        x_um = np.arange(-190.0, 191.0, 10.0)
         x_px = np.round(x_um / px_um).astype(np.int64)
         n = int(sim.N)
         z_um = (np.arange(n) - (n // 2 - 1)) * px_um
         z_sel = (z_um >= -150.0) & (z_um <= 150.0)
         z_axis = z_um[z_sel]
+        y_sel = (z_um >= -150.0) & (z_um <= 150.0)
         field_4f = sim.sample_4f(phase)
-        rows = []
-        for xp in x_px.tolist():
-            prop = sim.angular_spectrum_propagation(field_4f, int(xp), pad=True)
-            prof = prop.abs().square().sum(dim=-2).squeeze().cpu().numpy()[z_sel]
-            rows.append(prof)
-        beam_2d = np.stack(rows)
-
-        # Sample 2D (y, z) cross-sections: outside (-115), inside (-45, 0, +45), outside (+115) um
-        cs_targets_um = [-115.0, -45.0, 0.0, 45.0, 115.0]
         cs_dir = out_dir / 'cross_sections'
         cs_dir.mkdir(exist_ok=True)
+        rows = []
         cs_slices = []
-        y_sel = (z_um >= -150.0) & (z_um <= 150.0)
-        for tx in cs_targets_um:
-            xp = int(round(tx / px_um))
-            prop = sim.angular_spectrum_propagation(field_4f, xp, pad=True)
+        sample_targets = {-190.0, -90.0, 0.0, 90.0, 190.0}
+        for target_x, xp in zip(x_um.tolist(), x_px.tolist()):
+            prop = sim.angular_spectrum_propagation(field_4f, int(xp), pad=True)
             img_2d = prop.abs().square().squeeze().cpu().numpy()[np.ix_(y_sel, z_sel)].astype(np.float32)
-            tifffile.imwrite(str(cs_dir / f'cs_x_{xp * px_um:+.1f}um.tiff'), img_2d)
-            cs_slices.append((xp * px_um, img_2d))
+            tifffile.imwrite(str(cs_dir / f'cs_x_{target_x:+06.1f}um.tiff'), img_2d)
+            rows.append(img_2d.sum(axis=0))
+            if target_x in sample_targets:
+                cs_slices.append((target_x, img_2d))
+        beam_2d = np.stack(rows)
 
     # Save plots
     # A. Training & validation loss
@@ -173,7 +181,20 @@ def evaluate_run(name, run_dir, out_dir, count=8):
     fig.savefig(out_dir / 'phase_mask.png', dpi=150)
     plt.close(fig)
 
-    # C. Field intensity at FFT of phase mask (log & linear)
+    # C2. Pixel transfer (H_pixel) vs Low-pass filter (H_LP) vs Combined & Modified Fourier field
+    fig, axes = plt.subplots(2, 2, figsize=(11, 9))
+    for ax, arr, title in [
+        (axes[0, 0], h_pix, f'{name} | |H_pixel(fx, fy)|'),
+        (axes[0, 1], h_lp, f'{name} | Low-Pass Filter H_LP (r={r_pinhole*1e3:.1f}mm)'),
+        (axes[1, 0], h_comb, f'{name} | Combined |H_pixel * H_LP|'),
+        (axes[1, 1], np.log10(fft_mod_int + 1e-6), f'{name} | log10|FFT(U0*exp(i*phi)) * H_pixel * H_LP|^2'),
+    ]:
+        im = ax.imshow(arr, cmap='inferno')
+        ax.set_title(title)
+        fig.colorbar(im, ax=ax)
+    fig.tight_layout()
+    fig.savefig(out_dir / 'transfer_functions.png', dpi=150)
+    plt.close(fig)
     fig, axes = plt.subplots(2, 2, figsize=(11, 9))
     for ax, arr, title in [
         (axes[0, 0], np.log10(fft_int + 1e-6), f'{name} | log10|FFT(exp(i*phi))|^2'),
@@ -279,7 +300,7 @@ def evaluate_run(name, run_dir, out_dir, count=8):
 
     # Static cross-sections along beam profile (1D) & 2D (y, z) cross-sections
     fig, ax = plt.subplots(figsize=(8, 4))
-    for target_x in cs_targets_um:
+    for target_x in (-190.0, -90.0, 0.0, 90.0, 190.0):
         xi = int(np.argmin(np.abs(x_um - target_x)))
         prof = beam_2d[xi]
         ax.plot(z_axis, prof / max(float(prof.max()), 1e-12), label=f'x={x_um[xi]:.0f} µm')
@@ -402,6 +423,7 @@ def render_html(report_dir, summaries):
 <h3>Learned Phase Mask &amp; Field at FFT of Phase Mask</h3>
 <img src="{name}/phase_mask.png">
 <img src="{name}/phase_fft.png">
+<img src="{name}/transfer_functions.png">
 <h3>Illumination Beam Profile, Bead Overlay, Static Cross-Sections &amp; FOV Widths</h3>
 <img src="{name}/beam_profile.png">
 <img src="{name}/beam_bead_overlay.png">
