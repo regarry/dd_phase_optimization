@@ -132,9 +132,9 @@ def evaluate_run(name, run_dir, out_dir, count=8):
         fft_mod_int = (fft_launch_c.cpu().numpy() * h_comb)
         fft_mod_int = np.abs(fft_mod_int) ** 2
 
-        # 2. Illumination beam profile & 2D (y, z) cross-sections every 10 um, 100 um beyond bead_volume
+        # 2. Illumination beam profile & 2D (y, z) cross-sections every 5 um, 100 um beyond bead_volume
         px_um = float(sim.px) * 1e6
-        x_um = np.arange(-190.0, 191.0, 10.0)
+        x_um = np.arange(-190.0, 190.1, 5.0)
         x_px = np.round(x_um / px_um).astype(np.int64)
         n = int(sim.N)
         z_um = (np.arange(n) - (n // 2 - 1)) * px_um
@@ -144,13 +144,15 @@ def evaluate_run(name, run_dir, out_dir, count=8):
         field_4f = sim.sample_4f(phase)
         cs_dir = out_dir / 'cross_sections'
         cs_dir.mkdir(exist_ok=True)
+        for old_tif in cs_dir.glob('*.tiff'):
+            old_tif.unlink()
         rows = []
         cs_slices = []
         sample_targets = {-190.0, -90.0, 0.0, 90.0, 190.0}
-        for target_x, xp in zip(x_um.tolist(), x_px.tolist()):
+        for idx_x, (target_x, xp) in enumerate(zip(x_um.tolist(), x_px.tolist())):
             prop = sim.angular_spectrum_propagation(field_4f, int(xp), pad=True)
             img_2d = prop.abs().square().squeeze().cpu().numpy()[np.ix_(y_sel, z_sel)].astype(np.float32)
-            tifffile.imwrite(str(cs_dir / f'cs_x_{target_x:+06.1f}um.tiff'), img_2d)
+            tifffile.imwrite(str(cs_dir / f'cs_{idx_x:03d}_x_{target_x:+06.1f}um.tiff'), img_2d)
             rows.append(img_2d.sum(axis=0))
             if target_x in sample_targets:
                 cs_slices.append((target_x, img_2d))
