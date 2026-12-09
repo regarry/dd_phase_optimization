@@ -54,7 +54,7 @@ def build_run_configs(base_template_text):
     common = yaml.safe_load(rendered)
     common.update(
         num_particles_range=[1200, 1201],
-        image_volume=[128, 256, 256],
+        image_volume=[128, 512, 256],
         gaussian_z_bead_dist=True,
         z_gaussian_mu=0.0,
         z_gaussian_sigma_divisor=10,
@@ -101,7 +101,7 @@ def build_run_configs(base_template_text):
                     tissue_spatial_loss_weight=0.01,
                     tissue_z_bounds_um=[-100, 100],
                     tissue_profile_z_bounds_um=[-150, 150],
-                    tissue_profile_x_um=[-120, -60, 0, 60, 120],
+                    tissue_profile_x_um=[-200, -100, 0, 100, 200],
                     tissue_core_halfwidth_um=5,
                     tissue_core_min_fraction=0.8,
                     tissue_core_floor_weight=10,
@@ -265,7 +265,7 @@ nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv
         dry_run=not submit,
         shared_settings=dict(
             num_particles_range=[1200, 1201],
-            image_volume=[128, 256, 256],
+            image_volume=[128, 512, 256],
             gaussian_z_bead_dist=True,
             z_gaussian_sigma_divisor=10,
             ntrain=128,

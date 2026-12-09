@@ -129,15 +129,15 @@ def test_prepare_quantized_study_dry_run_and_configs(tmp_path):
         assert raw['ntrain'] == 128 and raw['nvalid'] == 32
         assert raw['z_depth_list'] == [0]
         assert raw['num_particles_range'] == [1200, 1201]
-        assert raw['image_volume'] == [128, 256, 256]
+        assert raw['image_volume'] == [128, 512, 256]
         assert raw['gaussian_z_bead_dist'] is True
         assert raw['z_gaussian_sigma_divisor'] == 10
         assert raw['max_epochs'] == 100
         expanded = expand_config(dict(raw), str(tmp_path / ('exp_' + name)))
-        assert expanded['image_volume'] == [128, 256, 256]
+        assert expanded['image_volume'] == [128, 512, 256]
         if 'two_sided' in name:
             assert raw['tissue_spatial_loss_weight'] == 0.01
-            assert raw['tissue_profile_x_um'] == [-120, -60, 0, 60, 120]
+            assert raw['tissue_profile_x_um'] == [-200, -100, 0, 100, 200]
         if 'between_beads' in name:
             assert raw['num_classes'] == 3
         else:
