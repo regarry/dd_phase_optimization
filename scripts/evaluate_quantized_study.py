@@ -20,6 +20,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
+import tifffile
 import torch
 
 from data.datasets import SyntheticMicroscopeData
@@ -110,15 +111,14 @@ def evaluate_run(name, run_dir, out_dir, count=8):
                 sample_pred = pred
                 sample_xyz = xyz_t.cpu().numpy()
 
-        # 1. FFT of the quantized phase mask (transmittance exp(1j * phase))
+        # 1. FFT intensity of the quantized phase mask (|FFT|^2)
         ta = torch.exp(1j * phase.to(torch.complex64))
-        fft_field = torch.fft.fftshift(torch.fft.fft2(ta)).abs().cpu().numpy()
-        # Also incident-weighted launch field FFT
+        fft_int = torch.fft.fftshift(torch.fft.fft2(ta)).abs().square().cpu().numpy()
         sim = model.physics.replicas[0]
         launch = sim.incident_gaussian.to('cuda:0') * ta
-        fft_launch = torch.fft.fftshift(torch.fft.fft2(launch)).abs().cpu().numpy()
+        fft_launch_int = torch.fft.fftshift(torch.fft.fft2(launch)).abs().square().cpu().numpy()
 
-        # 2. Illumination beam profile across x in [-120, 120] um
+        # 2. Illumination beam profile & 2D (y, z) cross-sections
         px_um = float(sim.px) * 1e6
         width = int(cfg['image_volume'][1])
         x_um = np.linspace(-width // 2 + 4, width // 2 - 4, 33) * px_um
@@ -134,6 +134,19 @@ def evaluate_run(name, run_dir, out_dir, count=8):
             prof = prop.abs().square().sum(dim=-2).squeeze().cpu().numpy()[z_sel]
             rows.append(prof)
         beam_2d = np.stack(rows)
+
+        # Sample 2D (y, z) cross-sections: outside (-115), inside (-45, 0, +45), outside (+115) um
+        cs_targets_um = [-115.0, -45.0, 0.0, 45.0, 115.0]
+        cs_dir = out_dir / 'cross_sections'
+        cs_dir.mkdir(exist_ok=True)
+        cs_slices = []
+        y_sel = (z_um >= -150.0) & (z_um <= 150.0)
+        for tx in cs_targets_um:
+            xp = int(round(tx / px_um))
+            prop = sim.angular_spectrum_propagation(field_4f, xp, pad=True)
+            img_2d = prop.abs().square().squeeze().cpu().numpy()[np.ix_(y_sel, z_sel)].astype(np.float32)
+            tifffile.imwrite(str(cs_dir / f'cs_x_{xp * px_um:+.1f}um.tiff'), img_2d)
+            cs_slices.append((xp * px_um, img_2d))
 
     # Save plots
     # A. Training & validation loss
@@ -160,14 +173,17 @@ def evaluate_run(name, run_dir, out_dir, count=8):
     fig.savefig(out_dir / 'phase_mask.png', dpi=150)
     plt.close(fig)
 
-    # C. Field at FFT of phase mask
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
-    im0 = axes[0].imshow(np.log10(fft_field + 1e-3), cmap='inferno')
-    axes[0].set_title(f'{name} | log10|FFT(exp(i*phi))|')
-    fig.colorbar(im0, ax=axes[0])
-    im1 = axes[1].imshow(np.log10(fft_launch + 1e-3), cmap='inferno')
-    axes[1].set_title(f'{name} | log10|FFT(U0 * exp(i*phi))|')
-    fig.colorbar(im1, ax=axes[1])
+    # C. Field intensity at FFT of phase mask (log & linear)
+    fig, axes = plt.subplots(2, 2, figsize=(11, 9))
+    for ax, arr, title in [
+        (axes[0, 0], np.log10(fft_int + 1e-6), f'{name} | log10|FFT(exp(i*phi))|^2'),
+        (axes[0, 1], fft_int, f'{name} | Linear |FFT(exp(i*phi))|^2'),
+        (axes[1, 0], np.log10(fft_launch_int + 1e-6), f'{name} | log10|FFT(U0 * exp(i*phi))|^2'),
+        (axes[1, 1], fft_launch_int, f'{name} | Linear |FFT(U0 * exp(i*phi))|^2'),
+    ]:
+        im = ax.imshow(arr, cmap='inferno')
+        ax.set_title(title)
+        fig.colorbar(im, ax=ax)
     fig.tight_layout()
     fig.savefig(out_dir / 'phase_fft.png', dpi=150)
     plt.close(fig)
@@ -261,9 +277,9 @@ def evaluate_run(name, run_dir, out_dir, count=8):
     fig.savefig(out_dir / 'beam_bead_overlay.png', dpi=150)
     plt.close(fig)
 
-    # Static cross-sections along beam profile
+    # Static cross-sections along beam profile (1D) & 2D (y, z) cross-sections
     fig, ax = plt.subplots(figsize=(8, 4))
-    for target_x in (-120.0, -60.0, 0.0, 60.0, 120.0):
+    for target_x in cs_targets_um:
         xi = int(np.argmin(np.abs(x_um - target_x)))
         prof = beam_2d[xi]
         ax.plot(z_axis, prof / max(float(prof.max()), 1e-12), label=f'x={x_um[xi]:.0f} µm')
@@ -272,6 +288,18 @@ def evaluate_run(name, run_dir, out_dir, count=8):
     ax.grid(alpha=0.25)
     fig.tight_layout()
     fig.savefig(out_dir / 'beam_cross_sections.png', dpi=150)
+    plt.close(fig)
+
+    fig, axes = plt.subplots(1, len(cs_slices), figsize=(15, 3.4), sharey=True)
+    for ax, (x_actual, img_2d) in zip(axes, cs_slices):
+        im = ax.imshow(img_2d, origin='lower', extent=[z_axis[0], z_axis[-1], z_axis[0], z_axis[-1]], cmap='inferno', aspect='equal')
+        tag = 'outside' if abs(x_actual) > 91.4 else ('center' if abs(x_actual) < 1.0 else 'inside')
+        ax.set_title(f'x={x_actual:+.0f} µm ({tag})', fontsize=9)
+        ax.set_xlabel('z (µm)')
+    axes[0].set_ylabel('y (µm)')
+    fig.suptitle(f'{name} | 2D (y, z) Beam Cross-Sections')
+    fig.tight_layout()
+    fig.savefig(out_dir / 'cross_sections_2d.png', dpi=150)
     plt.close(fig)
 
     # Spatial loss plot for two_sided
@@ -378,6 +406,7 @@ def render_html(report_dir, summaries):
 <img src="{name}/beam_profile.png">
 <img src="{name}/beam_bead_overlay.png">
 <img src="{name}/beam_cross_sections.png">
+<img src="{name}/cross_sections_2d.png">
 {spatial_html}
 <table><thead><tr><th>Location</th><th>x (µm)</th><th>Main lobe 1/e (µm)</th><th>OS 63% (µm)</th><th>Peak z (µm)</th></tr></thead><tbody>{fov_trs}</tbody></table>
 </section>''')
