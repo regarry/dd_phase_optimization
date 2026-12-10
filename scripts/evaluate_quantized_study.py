@@ -132,9 +132,11 @@ def evaluate_run(name, run_dir, out_dir, count=8):
         fft_mod_int = (fft_launch_c.cpu().numpy() * h_comb)
         fft_mod_int = np.abs(fft_mod_int) ** 2
 
-        # 2. Illumination beam profile & 2D (y, z) cross-sections every 5 um, 100 um beyond bead_volume
+        # 2. Illumination beam profile & 2D (y, z) cross-sections every 5 um, 50 um beyond bead_volume on each end
         px_um = float(sim.px) * 1e6
-        x_um = np.arange(-190.0, 190.1, 5.0)
+        half_bead_um = float(cfg['bead_volume'][1]) * px_um / 2.0
+        x_max_um = float(np.ceil((half_bead_um + 50.0) / 5.0) * 5.0)
+        x_um = np.arange(-x_max_um, x_max_um + 0.1, 5.0)
         x_px = np.round(x_um / px_um).astype(np.int64)
         n = int(sim.N)
         z_um = (np.arange(n) - (n // 2 - 1)) * px_um
@@ -148,7 +150,8 @@ def evaluate_run(name, run_dir, out_dir, count=8):
             old_tif.unlink()
         rows = []
         cs_slices = []
-        sample_targets = {-190.0, -90.0, 0.0, 90.0, 190.0}
+        cs_targets_um = sorted({float(x_um[int(np.argmin(np.abs(x_um - t)))]) for t in (-x_max_um, -half_bead_um, 0.0, half_bead_um, x_max_um)})
+        sample_targets = set(cs_targets_um)
         for idx_x, (target_x, xp) in enumerate(zip(x_um.tolist(), x_px.tolist())):
             prop = sim.angular_spectrum_propagation(field_4f, int(xp), pad=True)
             img_2d = prop.abs().square().squeeze().cpu().numpy()[np.ix_(y_sel, z_sel)].astype(np.float32)
@@ -302,7 +305,7 @@ def evaluate_run(name, run_dir, out_dir, count=8):
 
     # Static cross-sections along beam profile (1D) & 2D (y, z) cross-sections
     fig, ax = plt.subplots(figsize=(8, 4))
-    for target_x in (-190.0, -90.0, 0.0, 90.0, 190.0):
+    for target_x in cs_targets_um:
         xi = int(np.argmin(np.abs(x_um - target_x)))
         prof = beam_2d[xi]
         ax.plot(z_axis, prof / max(float(prof.max()), 1e-12), label=f'x={x_um[xi]:.0f} µm')
@@ -316,7 +319,7 @@ def evaluate_run(name, run_dir, out_dir, count=8):
     fig, axes = plt.subplots(1, len(cs_slices), figsize=(15, 3.4), sharey=True)
     for ax, (x_actual, img_2d) in zip(axes, cs_slices):
         im = ax.imshow(img_2d, origin='lower', extent=[z_axis[0], z_axis[-1], z_axis[0], z_axis[-1]], cmap='inferno', aspect='equal')
-        tag = 'outside' if abs(x_actual) > 91.4 else ('center' if abs(x_actual) < 1.0 else 'inside')
+        tag = 'outside' if abs(x_actual) > half_bead_um else ('center' if abs(x_actual) < 1.0 else 'inside')
         ax.set_title(f'x={x_actual:+.0f} µm ({tag})', fontsize=9)
         ax.set_xlabel('z (µm)')
     axes[0].set_ylabel('y (µm)')
